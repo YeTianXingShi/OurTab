@@ -13,6 +13,8 @@ services:
       - JWT_SECRET=${JWT_SECRET:-}
       # auto: 自动识别反向代理 HTTPS；纯内网 HTTP 访问也能正常工作
       - COOKIE_SECURE=${COOKIE_SECURE:-auto}
+      # 远程日志与诊断接口专用只读 Token；留空则接口默认关闭（返回 404）
+      - LOG_API_TOKEN=${LOG_API_TOKEN:-}
     volumes:
-      # 同时保存 SQLite 数据库 (ourtab.db) 和账单照片 (uploads/)
+      # 同时保存 SQLite 数据库 (ourtab.db)、账单照片 (uploads/)、日志 (logs/) 与热更新程序 (bin/)
       - ./data:/data

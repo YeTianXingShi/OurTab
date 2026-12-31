@@ -25,6 +25,7 @@ import {
   CATEGORY_ICON_OPTIONS,
   CategoryIcon,
 } from '../lib/icons'
+import { SystemUpdateCard } from '../components/SystemUpdateCard'
 
 export function SettingsPage() {
   const { user, partner, inviteCode, setInviteCode, refreshMe, logout } = useAuth()
@@ -705,7 +706,10 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 4. Logout */}
+      {/* 4. Version & Hot Update */}
+      <SystemUpdateCard />
+
+      {/* 5. Logout */}
       <section style={{ display: 'flex', justifyContent: 'flex-end' }}>
         <button id="logout-btn" className="btn btn-danger" onClick={logout}>
           <LogOut size={16} /> 退出登录

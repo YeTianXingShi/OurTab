@@ -10,13 +10,32 @@ import (
 	"github.com/YeTianXingShi/OurTab/internal/auth"
 	"github.com/YeTianXingShi/OurTab/internal/config"
 	"github.com/YeTianXingShi/OurTab/internal/db"
+	"github.com/YeTianXingShi/OurTab/internal/logging"
 	"github.com/YeTianXingShi/OurTab/internal/models"
+	"github.com/YeTianXingShi/OurTab/internal/updater"
 )
 
 type Server struct {
-	Store *db.Store
-	Auth  *auth.Manager
-	Cfg   *config.Config
+	Store            *db.Store
+	Auth             *auth.Manager
+	Cfg              *config.Config
+	Logger           *logging.Logger
+	Updater          *updater.Manager
+	StartedAt        time.Time
+	opsAuthLimiter   *ipRateLimiter
+	clientErrLimiter *ipRateLimiter
+}
+
+func (s *Server) InitRuntime() {
+	if s.StartedAt.IsZero() {
+		s.StartedAt = time.Now()
+	}
+	if s.opsAuthLimiter == nil {
+		s.opsAuthLimiter = newIPRateLimiter(10, 15*time.Minute)
+	}
+	if s.clientErrLimiter == nil {
+		s.clientErrLimiter = newIPRateLimiter(30, 5*time.Minute)
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

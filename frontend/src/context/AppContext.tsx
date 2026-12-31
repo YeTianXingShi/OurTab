@@ -6,7 +6,8 @@ import {
   type QueuedTransaction,
   removeOfflineTransaction,
 } from '../lib/offlineQueue'
-import type { Category, NavTab, Transaction, ViewScope } from '../types'
+import type { Category, NavTab, Transaction, UpdateStatus, ViewScope } from '../types'
+import { installGlobalErrorHandlers, reportClientError } from '../lib/errorReporter'
 import { useAuth } from './AuthContext'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
@@ -42,6 +43,9 @@ interface AppContextValue {
   closeSheet: () => void
   lightboxUrl: string | null
   setLightboxUrl: (url: string | null) => void
+  updateStatus: UpdateStatus | null
+  checkingUpdate: boolean
+  refreshUpdateStatus: (force?: boolean) => Promise<UpdateStatus | null>
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -170,6 +174,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (err instanceof NetworkOfflineError) {
             break
           }
+          reportClientError('pwa_sync', err, 'syncOfflineQueue')
         }
       }
     } finally {
@@ -182,6 +187,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
   }, [user, reloadOfflineQueue, bumpDataVersion, toast])
+
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+
+  const refreshUpdateStatus = useCallback(
+    async (force = false): Promise<UpdateStatus | null> => {
+      if (!user) return null
+      setCheckingUpdate(true)
+      try {
+        const res = await api.checkUpdate(force)
+        setUpdateStatus(res)
+        return res
+      } catch {
+        return null
+      } finally {
+        setCheckingUpdate(false)
+      }
+    },
+    [user],
+  )
+
+  useEffect(() => {
+    if (user) {
+      installGlobalErrorHandlers()
+      refreshUpdateStatus(false)
+    } else {
+      setUpdateStatus(null)
+    }
+  }, [user, refreshUpdateStatus])
 
   const queueOfflineTx = useCallback(
     async (tx: QueuedTransaction) => {
@@ -258,6 +292,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         closeSheet,
         lightboxUrl,
         setLightboxUrl,
+        updateStatus,
+        checkingUpdate,
+        refreshUpdateStatus,
       }}
     >
       {children}

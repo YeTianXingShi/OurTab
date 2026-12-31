@@ -2,15 +2,25 @@ package handlers
 
 import (
 	"net/http"
+
+	"github.com/YeTianXingShi/OurTab/internal/version"
 )
 
 func (s *Server) Routes(spaHandler http.Handler) http.Handler {
+	s.InitRuntime()
 	mux := http.NewServeMux()
 
-	// Healthcheck
+	// Healthcheck (returns version so frontend can detect hot-update completion)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "ok",
+			"version": version.Version,
+		})
 	})
+
+	// Remote ops endpoints (strictly protected by LOG_API_TOKEN env var; 404 when unset)
+	mux.HandleFunc("GET /api/ops/logs", s.HandleOpsLogs)
+	mux.HandleFunc("GET /api/ops/diagnostics", s.HandleOpsDiagnostics)
 
 	// Public auth endpoints
 	mux.HandleFunc("GET /api/auth/status", s.HandleAuthStatus)
@@ -57,6 +67,11 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	api.HandleFunc("GET /api/stats", s.HandleStats)
 	api.HandleFunc("GET /api/calendar", s.HandleCalendar)
 
+	// System updates & frontend error reporting
+	api.HandleFunc("GET /api/system/update/check", s.HandleCheckUpdate)
+	api.HandleFunc("POST /api/system/update/apply", s.HandleApplyUpdate)
+	api.HandleFunc("POST /api/client-errors", s.HandleReportClientError)
+
 	mux.Handle("/api/", s.Auth.Middleware(api))
 
 	// SPA Frontend fallback
@@ -64,5 +79,5 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 		mux.Handle("/", spaHandler)
 	}
 
-	return mux
+	return s.ObservabilityMiddleware(mux)
 }

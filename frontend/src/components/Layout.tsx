@@ -33,7 +33,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
     pendingOffline,
     syncingOffline,
     syncOfflineQueue,
+    updateStatus,
   } = useApp()
+
+  const hasUpdate = Boolean(updateStatus?.updateAvailable)
 
   const scopes: { id: ViewScope; label: string; disabled?: boolean }[] = [
     { id: 'mine', label: `${user?.avatar || '🍑'} 我的` },
@@ -79,7 +82,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 onClick={() => setTab(item.id)}
               >
                 <Icon size={18} />
-                <span>{item.label}</span>
+                <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
+                {item.id === 'settings' && hasUpdate && (
+                  <span className="nav-dot" title="发现新版本" aria-label="发现新版本" />
+                )}
               </button>
             )
           })}
@@ -131,11 +137,27 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               id="header-settings-btn"
               className="avatar-trigger"
-              title="设置与个人资料"
+              title={hasUpdate ? '设置（有新版本可用）' : '设置与个人资料'}
               onClick={() => setTab('settings')}
-              style={tab === 'settings' ? { borderColor: 'var(--primary)' } : undefined}
+              style={{
+                position: 'relative',
+                ...(tab === 'settings' ? { borderColor: 'var(--primary)' } : {}),
+              }}
             >
               {user?.avatar || '🍑'}
+              {hasUpdate && (
+                <span
+                  className="nav-dot"
+                  style={{
+                    position: 'absolute',
+                    top: -1,
+                    right: -1,
+                    border: '2px solid var(--surface)',
+                    width: 10,
+                    height: 10,
+                  }}
+                />
+              )}
             </button>
           </div>
         </header>

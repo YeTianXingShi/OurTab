@@ -138,3 +138,22 @@ export interface CalendarDaySummary {
   incomeCents: number
   count: number
 }
+
+export interface UpdateStatus {
+  currentVersion: string
+  currentCommit: string
+  buildTime: string
+  arch: string
+  latestVersion: string
+  releaseName: string
+  releaseNotes: string
+  releaseUrl: string
+  publishedAt: string
+  checkedAt: string
+  updateAvailable: boolean
+  canApply: boolean
+  hotUpdateReady: boolean
+  updating: boolean
+  message?: string
+}
+

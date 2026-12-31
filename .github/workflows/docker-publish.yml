@@ -53,6 +53,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Compute build metadata
+        id: buildmeta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "commit=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -87,5 +98,71 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.buildmeta.outputs.version }}
+            COMMIT=${{ steps.buildmeta.outputs.commit }}
+            BUILD_TIME=${{ steps.buildmeta.outputs.build_time }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend PWA
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Cross-compile release binaries & SHA-256 checksums
+        run: |
+          mkdir -p release-dist
+          VERSION="${GITHUB_REF_NAME}"
+          COMMIT="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X github.com/YeTianXingShi/OurTab/internal/version.Version=${VERSION} -X github.com/YeTianXingShi/OurTab/internal/version.Commit=${COMMIT} -X github.com/YeTianXingShi/OurTab/internal/version.BuildTime=${BUILD_TIME}"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o release-dist/ourtab-linux-amd64 ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o release-dist/ourtab-linux-arm64 ./cmd/server
+
+          (cd release-dist && sha256sum ourtab-linux-amd64 ourtab-linux-arm64 > checksums.txt)
+          cat release-dist/checksums.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              release-dist/ourtab-linux-amd64 \
+              release-dist/ourtab-linux-arm64 \
+              release-dist/checksums.txt \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              release-dist/ourtab-linux-amd64 \
+              release-dist/ourtab-linux-arm64 \
+              release-dist/checksums.txt \
+              --title "OurTab ${TAG}" \
+              --generate-notes
+          fi

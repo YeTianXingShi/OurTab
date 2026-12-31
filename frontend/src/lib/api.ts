@@ -9,6 +9,7 @@ import type {
   Transaction,
   TxScope,
   TxType,
+  UpdateStatus,
   User,
   ViewScope,
 } from '../types'
@@ -227,4 +228,25 @@ export const api = {
       `/api/calendar?${sp.toString()}`,
     )
   },
+
+  // System update, health & client error reporting
+  health: () => request<{ status: string; version: string }>('/api/health'),
+  checkUpdate: (force = false) =>
+    request<UpdateStatus>(`/api/system/update/check${force ? '?force=1' : ''}`),
+  applyUpdate: () =>
+    request<{ updating: boolean; targetVersion: string }>('/api/system/update/apply', {
+      method: 'POST',
+    }),
+  reportClientError: (body: {
+    kind: string
+    message: string
+    stack: string
+    url: string
+    userAgent: string
+    context: string
+  }) =>
+    request<{ ok?: boolean }>('/api/client-errors', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
