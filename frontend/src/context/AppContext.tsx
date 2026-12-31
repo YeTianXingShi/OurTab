@@ -16,6 +16,7 @@ import {
   type BeforeInstallPromptEvent,
 } from '../lib/pwaInstall'
 import { getChengduSunInfo, type ChengduSunInfo } from '../lib/sunTimes'
+import { ConfirmModal, type ConfirmOptions } from '../components/CustomPickers'
 import { useAuth } from './AuthContext'
 
 export type ThemeMode = 'auto' | 'light' | 'dark'
@@ -59,6 +60,7 @@ interface AppContextValue {
   canInstallPWA: boolean
   isStandalone: boolean
   promptInstallPWA: () => Promise<void>
+  confirmDialog: (options: ConfirmOptions) => Promise<boolean>
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -327,6 +329,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSheetDefaultDate(undefined)
   }, [])
 
+  const [confirmState, setConfirmState] = useState<{
+    options: ConfirmOptions
+    resolve: (accepted: boolean) => void
+  } | null>(null)
+
+  const confirmDialog = useCallback((options: ConfirmOptions): Promise<boolean> => {
+    return new Promise<boolean>((resolve) => {
+      setConfirmState({ options, resolve })
+    })
+  }, [])
+
+  const handleConfirmResolve = useCallback((accepted: boolean) => {
+    setConfirmState((prev) => {
+      if (prev) prev.resolve(accepted)
+      return null
+    })
+  }, [])
+
   return (
     <AppContext.Provider
       value={{
@@ -362,9 +382,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         canInstallPWA: Boolean(installPromptEvent),
         isStandalone,
         promptInstallPWA,
+        confirmDialog,
       }}
     >
       {children}
+      <ConfirmModal options={confirmState?.options || null} onResolve={handleConfirmResolve} />
       <div className="toast-stack" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`toast-item ${t.kind === 'error' ? 'error' : ''}`}>

@@ -11,6 +11,8 @@ import {
   Sun,
   Sunrise,
   Trash2,
+  User as UserIcon,
+  Users,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import type { RecurringRule, TxScope, TxType } from '../types'
@@ -18,11 +20,12 @@ import { useAuth } from '../context/AuthContext'
 import { useApp, type ThemeMode } from '../context/AppContext'
 import { formatMoney } from '../lib/format'
 import { AVATAR_OPTIONS, CategoryIcon } from '../lib/icons'
+import { CategoryPicker, DayOfMonthPicker } from '../components/CustomPickers'
 import { SystemUpdateCard } from '../components/SystemUpdateCard'
 
 export function SettingsPage() {
   const { user, partner, inviteCode, setInviteCode, refreshMe, logout } = useAuth()
-  const { categories, theme, resolvedTheme, sunInfo, setTheme, bumpDataVersion, toast } = useApp()
+  const { categories, theme, resolvedTheme, sunInfo, setTheme, bumpDataVersion, toast, confirmDialog } = useApp()
 
   // Profile form
   const [displayName, setDisplayName] = useState(user?.displayName || '')
@@ -190,7 +193,13 @@ export function SettingsPage() {
   }
 
   const deleteRule = async (r: RecurringRule) => {
-    if (!window.confirm(`确定删除固定周期账单「${r.title}」吗？`)) return
+    const ok = await confirmDialog({
+      title: `删除固定周期账单「${r.title}」？`,
+      message: '删除后下月不再提醒，已确认入账的历史账单会保留。',
+      confirmText: '确认删除',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await api.deleteRecurring(r.id)
       toast('已删除周期账单')
@@ -430,24 +439,43 @@ export function SettingsPage() {
                 onChange={(e) => setRecYuan(e.target.value)}
                 required
               />
-              <select className="select" value={recCatId} onChange={(e) => setRecCatId(e.target.value)}>
-                {recAvailableCats.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <select className="select" value={recDay} onChange={(e) => setRecDay(Number(e.target.value))}>
-                {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-                  <option key={d} value={d}>
-                    每月 {d} 号提醒
-                  </option>
-                ))}
-              </select>
-              <select className="select" value={recScope} onChange={(e) => setRecScope(e.target.value as TxScope)}>
-                <option value="personal">归属：个人</option>
-                <option value="shared">归属：公共</option>
-              </select>
+              <CategoryPicker
+                value={recCatId}
+                categories={recAvailableCats}
+                title={recType === 'expense' ? '选择支出分类' : '选择收入来源'}
+                onChange={setRecCatId}
+              />
+              <DayOfMonthPicker
+                value={recDay}
+                maxDay={31}
+                title="选择每月提醒日"
+                subtitle="遇小月（如 2 月）自动适配至月末日期提醒"
+                formatLabel={(d) => `每月 ${d} 号提醒`}
+                onChange={setRecDay}
+              />
+              <div
+                className="segmented"
+                style={{ width: '100%', justifyContent: 'space-between' }}
+                role="radiogroup"
+                aria-label="周期账单归属"
+              >
+                <button
+                  type="button"
+                  className={`segmented-btn ${recScope === 'personal' ? 'active' : ''}`}
+                  style={{ flex: 1, justifyContent: 'center' }}
+                  onClick={() => setRecScope('personal')}
+                >
+                  <UserIcon size={13} /> 个人
+                </button>
+                <button
+                  type="button"
+                  className={`segmented-btn ${recScope === 'shared' ? 'active' : ''}`}
+                  style={{ flex: 1, justifyContent: 'center' }}
+                  onClick={() => setRecScope('shared')}
+                >
+                  <Users size={13} /> 公共
+                </button>
+              </div>
               <input
                 className="input"
                 placeholder="备注（可选）"

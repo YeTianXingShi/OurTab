@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
 import { formatMoney } from '../lib/format'
 import { CategoryIcon } from '../lib/icons'
+import { CategoryPicker, DayOfMonthPicker } from '../components/CustomPickers'
 
 interface DraftCatBudget {
   categoryId: string
@@ -268,21 +269,16 @@ export function BudgetPage() {
             </div>
 
             <div className="field">
-              <label className="field-label" htmlFor="budget-cycle-day">
-                每月预算起始日
-              </label>
-              <select
+              <span className="field-label">每月预算起始日</span>
+              <DayOfMonthPicker
                 id="budget-cycle-day"
-                className="select"
                 value={cycleStartDay}
-                onChange={(e) => setCycleStartDay(Number(e.target.value))}
-              >
-                {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
-                  <option key={d} value={d}>
-                    每月 {d} 号{d === 1 ? '（自然月）' : ''}
-                  </option>
-                ))}
-              </select>
+                maxDay={28}
+                title="选择每月预算起始日"
+                subtitle="例如设置为发薪日 15 号，周期按每月 15 号至次月 14 号计算"
+                showNaturalMonthHint
+                onChange={setCycleStartDay}
+              />
             </div>
           </div>
 
@@ -359,23 +355,19 @@ export function BudgetPage() {
                   return (
                     <div
                       key={`${draft.categoryId}-${idx}`}
-                      style={{ display: 'grid', gridTemplateColumns: '1fr 130px 38px', gap: 8, alignItems: 'center' }}
+                      style={{ display: 'grid', gridTemplateColumns: '1fr 122px 38px', gap: 8, alignItems: 'center' }}
                     >
-                      <select
-                        className="select"
+                      <CategoryPicker
                         value={draft.categoryId}
-                        onChange={(e) =>
+                        categories={expenseCategories}
+                        disabledIds={usedByOthers}
+                        title="选择子预算分类"
+                        onChange={(nextId) =>
                           setCatDrafts((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, categoryId: e.target.value } : item)),
+                            prev.map((item, i) => (i === idx ? { ...item, categoryId: nextId } : item)),
                           )
                         }
-                      >
-                        {expenseCategories.map((c) => (
-                          <option key={c.id} value={c.id} disabled={usedByOthers.has(c.id)}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
+                      />
                       <input
                         className="input num"
                         type="number"

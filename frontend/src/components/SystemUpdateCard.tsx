@@ -5,7 +5,7 @@ import { useApp } from '../context/AppContext'
 import { isSamsungInternet } from '../lib/pwaInstall'
 
 export function SystemUpdateCard() {
-  const { updateStatus, checkingUpdate, refreshUpdateStatus, toast, canInstallPWA, isStandalone, promptInstallPWA } = useApp()
+  const { updateStatus, checkingUpdate, refreshUpdateStatus, toast, canInstallPWA, isStandalone, promptInstallPWA, confirmDialog } = useApp()
   const [applying, setApplying] = useState(false)
   const [restartPhase, setRestartPhase] = useState('')
   const [swReady, setSwReady] = useState(false)
@@ -38,7 +38,12 @@ export function SystemUpdateCard() {
 
   const handleApplyUpdate = async () => {
     if (!updateStatus?.updateAvailable) return
-    if (!window.confirm(`确定热更新至 ${updateStatus.latestVersion} 吗？服务将短暂重启约 2-3 秒。`)) {
+    const ok = await confirmDialog({
+      title: `热更新至 ${updateStatus.latestVersion}？`,
+      message: '服务端将自动下载并校验 SHA-256，期间会短暂重启约 2–3 秒。',
+      confirmText: '立即更新',
+    })
+    if (!ok) {
       return
     }
     setApplying(true)
