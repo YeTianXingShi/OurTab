@@ -77,18 +77,18 @@ export const CATEGORY_ICON_OPTIONS = [
 ]
 
 export const CATEGORY_COLOR_OPTIONS = [
+  '#7C5CDB',
+  '#9B6CE8',
+  '#5A72D6',
+  '#C96A9B',
   '#D97757',
-  '#6B8E78',
-  '#5B7FA6',
-  '#7A82AB',
-  '#C96A7B',
-  '#D46B82',
-  '#4E9A8E',
+  '#2E8B75',
   '#4D8EC4',
+  '#D46B82',
   '#C88A4B',
-  '#7D73A8',
-  '#8E857B',
-  '#B86B4B',
+  '#6B8E78',
+  '#8E85A8',
+  '#B86B8B',
 ]
 
 export const AVATAR_OPTIONS = ['🍑', '🥑', '🍊', '🍓', '🐻', '🐱', '🐶', '🦊', '🐰', '🐼', '🌻', '🌙']

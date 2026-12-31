@@ -9,11 +9,12 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'],
       manifest: {
+        id: '/',
         name: 'OurTab · 情侣记账',
         short_name: 'OurTab',
-        description: '温暖简约的情侣双人记账与预算管理',
-        theme_color: '#FAF7F2',
-        background_color: '#FAF7F2',
+        description: '优雅简约的情侣双人记账与预算管理',
+        theme_color: '#7C5CDB',
+        background_color: '#F8F6FC',
         display: 'standalone',
         orientation: 'portrait',
         start_url: '/',
@@ -21,17 +22,19 @@ export default defineConfig({
         lang: 'zh-CN',
         icons: [
           {
-            src: 'icon-192.png',
+            src: '/icon-192.png',
             sizes: '192x192',
             type: 'image/png',
+            purpose: 'any',
           },
           {
-            src: 'icon-512.png',
+            src: '/icon-512.png',
             sizes: '512x512',
             type: 'image/png',
+            purpose: 'any',
           },
           {
-            src: 'icon-512.png',
+            src: '/icon-512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable',

@@ -7,11 +7,11 @@ import {
   Copy,
   Lock,
   LogOut,
-  Monitor,
   Moon,
   Plus,
   RefreshCw,
   Sun,
+  Sunrise,
   Trash2,
 } from 'lucide-react'
 import { api } from '../lib/api'
@@ -29,7 +29,7 @@ import { SystemUpdateCard } from '../components/SystemUpdateCard'
 
 export function SettingsPage() {
   const { user, partner, inviteCode, setInviteCode, refreshMe, logout } = useAuth()
-  const { categories, refreshCategories, theme, setTheme, bumpDataVersion, toast } = useApp()
+  const { categories, refreshCategories, theme, resolvedTheme, sunInfo, setTheme, bumpDataVersion, toast } = useApp()
 
   // Profile form
   const [displayName, setDisplayName] = useState(user?.displayName || '')
@@ -391,30 +391,52 @@ export function SettingsPage() {
             <button type="submit" className="btn btn-primary btn-sm" disabled={savingProfile}>
               <Check size={15} /> {savingProfile ? '保存中...' : '保存资料'}
             </button>
-
-            <div className="segmented" aria-label="外观主题">
-              {(
-                [
-                  { id: 'system', label: '跟随系统', icon: Monitor },
-                  { id: 'light', label: '浅色', icon: Sun },
-                  { id: 'dark', label: '深色', icon: Moon },
-                ] as { id: ThemeMode; label: string; icon: React.ComponentType<{ size?: number }> }[]
-              ).map((t) => {
-                const Icon = t.icon
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`segmented-btn ${theme === t.id ? 'active' : ''}`}
-                    onClick={() => setTheme(t.id)}
-                  >
-                    <Icon size={13} /> {t.label}
-                  </button>
-                )
-              })}
-            </div>
           </div>
         </form>
+
+        <div
+          style={{
+            marginTop: 18,
+            paddingTop: 16,
+            borderTop: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>外观主题</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
+              成都今日 {sunInfo.sunriseLabel} 日出 · {sunInfo.sunsetLabel} 日落
+              {theme === 'auto' ? `（当前自动：${resolvedTheme === 'dark' ? '夜间模式' : '日间模式'}）` : ''}
+            </div>
+          </div>
+
+          <div className="segmented" aria-label="外观主题">
+            {(
+              [
+                { id: 'auto', label: '自动（成都）', icon: Sunrise },
+                { id: 'light', label: '浅色', icon: Sun },
+                { id: 'dark', label: '深色', icon: Moon },
+              ] as { id: ThemeMode; label: string; icon: React.ComponentType<{ size?: number }> }[]
+            ).map((t) => {
+              const Icon = t.icon
+              return (
+                <button
+                  key={t.id}
+                  id={`theme-opt-${t.id}`}
+                  type="button"
+                  className={`segmented-btn ${theme === t.id ? 'active' : ''}`}
+                  onClick={() => setTheme(t.id)}
+                >
+                  <Icon size={13} /> {t.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
       </section>
 
       {/* 2. Recurring Bills Manager */}

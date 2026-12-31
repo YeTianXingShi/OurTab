@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { ArrowDownToLine, CheckCircle2, ExternalLink, RefreshCw, Sparkles } from 'lucide-react'
+import { ArrowDownToLine, CheckCircle2, ExternalLink, RefreshCw, Smartphone, Sparkles } from 'lucide-react'
 import { api } from '../lib/api'
 import { useApp } from '../context/AppContext'
 
 export function SystemUpdateCard() {
-  const { updateStatus, checkingUpdate, refreshUpdateStatus, toast } = useApp()
+  const { updateStatus, checkingUpdate, refreshUpdateStatus, toast, canInstallPWA, promptInstallPWA } = useApp()
   const [applying, setApplying] = useState(false)
   const [restartPhase, setRestartPhase] = useState('')
 
@@ -96,15 +96,26 @@ export function SystemUpdateCard() {
             </div>
           </div>
 
-          <button
-            id="check-update-btn"
-            className="btn btn-secondary btn-sm"
-            disabled={checkingUpdate || applying}
-            onClick={handleManualCheck}
-          >
-            <RefreshCw size={14} className={checkingUpdate ? 'spin' : ''} />
-            {checkingUpdate ? '检查中...' : '检查更新'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {canInstallPWA && (
+              <button
+                id="install-pwa-btn"
+                className="btn btn-primary btn-sm"
+                onClick={promptInstallPWA}
+              >
+                <Smartphone size={14} /> 安装到主屏幕
+              </button>
+            )}
+            <button
+              id="check-update-btn"
+              className="btn btn-secondary btn-sm"
+              disabled={checkingUpdate || applying}
+              onClick={handleManualCheck}
+            >
+              <RefreshCw size={14} className={checkingUpdate ? 'spin' : ''} />
+              {checkingUpdate ? '检查中...' : '检查更新'}
+            </button>
+          </div>
         </div>
 
         {hasUpdate && updateStatus ? (

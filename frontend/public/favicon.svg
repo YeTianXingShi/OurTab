@@ -1,20 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#E28464"/>
-      <stop offset="100%" stop-color="#C86446"/>
+      <stop offset="0%" stop-color="#8B6CE8"/>
+      <stop offset="100%" stop-color="#6242C3"/>
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="124" fill="url(#bg)"/>
   <!-- Back soft ledger card -->
-  <rect x="148" y="114" width="236" height="264" rx="44" fill="#FAF4EC" fill-opacity="0.45" transform="rotate(7 266 246)"/>
+  <rect x="148" y="114" width="236" height="264" rx="44" fill="#F2ECFF" fill-opacity="0.45" transform="rotate(7 266 246)"/>
   <!-- Front ledger card -->
-  <rect x="122" y="128" width="246" height="268" rx="46" fill="#FFFDF9"/>
+  <rect x="122" y="128" width="246" height="268" rx="46" fill="#FCFBFF"/>
   <!-- Top ledger tab accent -->
-  <rect x="166" y="178" width="112" height="22" rx="11" fill="#D97757"/>
-  <rect x="166" y="224" width="156" height="16" rx="8" fill="#E6DDD2"/>
-  <rect x="166" y="258" width="124" height="16" rx="8" fill="#E6DDD2"/>
-  <!-- Warm sage accent dot + small heart -->
-  <circle cx="294" cy="322" r="34" fill="#5E8B7E"/>
-  <path d="M294 336c-1.1 0-2.2-.4-3-1.2l-10.8-10.3c-4.9-4.7-4.9-12.3 0-17 4.4-4.2 11.4-4.2 15.8 0l-2 2.1-2-2.1c4.4-4.2 11.4-4.2 15.8 0 4.9 4.7 4.9 12.3 0 17L297 334.8c-.8.8-1.9 1.2-3 1.2z" fill="#FFFDF9"/>
+  <rect x="166" y="178" width="112" height="22" rx="11" fill="#7C5CDB"/>
+  <rect x="166" y="224" width="156" height="16" rx="8" fill="#E4DEF4"/>
+  <rect x="166" y="258" width="124" height="16" rx="8" fill="#E4DEF4"/>
+  <!-- Orchid/lilac heart badge -->
+  <circle cx="294" cy="322" r="34" fill="#9E7AF0"/>
+  <path d="M294 336c-1.1 0-2.2-.4-3-1.2l-10.8-10.3c-4.9-4.7-4.9-12.3 0-17 4.4-4.2 11.4-4.2 15.8 0l-2 2.1-2-2.1c4.4-4.2 11.4-4.2 15.8 0 4.9 4.7 4.9 12.3 0 17L297 334.8c-.8.8-1.9 1.2-3 1.2z" fill="#FCFBFF"/>
 </svg>

@@ -8,9 +8,15 @@ import {
 } from '../lib/offlineQueue'
 import type { Category, NavTab, Transaction, UpdateStatus, ViewScope } from '../types'
 import { installGlobalErrorHandlers, reportClientError } from '../lib/errorReporter'
+import { getChengduSunInfo, type ChengduSunInfo } from '../lib/sunTimes'
 import { useAuth } from './AuthContext'
 
-export type ThemeMode = 'system' | 'light' | 'dark'
+export type ThemeMode = 'auto' | 'light' | 'dark'
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
 
 interface ToastMessage {
   id: number
@@ -26,6 +32,8 @@ interface AppContextValue {
   categories: Category[]
   refreshCategories: () => Promise<void>
   theme: ThemeMode
+  resolvedTheme: 'light' | 'dark'
+  sunInfo: ChengduSunInfo
   setTheme: (t: ThemeMode) => void
   isOnline: boolean
   pendingOffline: QueuedTransaction[]
@@ -46,6 +54,8 @@ interface AppContextValue {
   updateStatus: UpdateStatus | null
   checkingUpdate: boolean
   refreshUpdateStatus: (force?: boolean) => Promise<UpdateStatus | null>
+  canInstallPWA: boolean
+  promptInstallPWA: () => Promise<void>
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -60,9 +70,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [viewScope, setViewScope] = useState<ViewScope>('mine')
   const [categories, setCategories] = useState<Category[]>([])
   const [theme, setThemeState] = useState<ThemeMode>(() => {
-    const saved = localStorage.getItem('ourtab_theme') as ThemeMode | null
-    return saved === 'light' || saved === 'dark' ? saved : 'system'
+    const saved = localStorage.getItem('ourtab_theme')
+    if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved
+    return 'auto'
   })
+  const [sunInfo, setSunInfo] = useState<ChengduSunInfo>(() => getChengduSunInfo())
+  const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(null)
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
   const [pendingOffline, setPendingOffline] = useState<QueuedTransaction[]>([])
   const [syncingOffline, setSyncingOffline] = useState(false)
@@ -90,16 +103,62 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setTheme = useCallback((t: ThemeMode) => {
     setThemeState(t)
     localStorage.setItem('ourtab_theme', t)
+    setSunInfo(getChengduSunInfo())
   }, [])
 
+  const resolvedTheme: 'light' | 'dark' =
+    theme === 'auto' ? (sunInfo.isDaytime ? 'light' : 'dark') : theme
+
+  // Re-evaluate Chengdu sunrise/sunset every minute and whenever returning to foreground
+  useEffect(() => {
+    const updateSun = () => setSunInfo(getChengduSunInfo())
+    updateSun()
+    const timer = window.setInterval(updateSun, 60_000)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') updateSun()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
+
+  // Apply resolved theme deterministically across all browsers (including Samsung Internet)
   useEffect(() => {
     const root = document.documentElement
-    if (theme === 'system') {
-      root.removeAttribute('data-theme')
-    } else {
-      root.setAttribute('data-theme', theme)
+    root.setAttribute('data-theme', resolvedTheme)
+    root.style.colorScheme = resolvedTheme
+    const meta = document.getElementById('theme-color-meta') as HTMLMetaElement | null
+    if (meta) {
+      meta.content = resolvedTheme === 'dark' ? '#12101B' : '#F8F6FC'
     }
-  }, [theme])
+  }, [resolvedTheme])
+
+  // Capture browser beforeinstallprompt for 1-tap PWA install on Android / Samsung Internet
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault()
+      setInstallPromptEvent(e as BeforeInstallPromptEvent)
+    }
+    const onInstalled = () => setInstallPromptEvent(null)
+    window.addEventListener('beforeinstallprompt', handler)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handler)
+      window.removeEventListener('appinstalled', onInstalled)
+    }
+  }, [])
+
+  const promptInstallPWA = useCallback(async () => {
+    if (!installPromptEvent) return
+    await installPromptEvent.prompt()
+    const choice = await installPromptEvent.userChoice
+    if (choice.outcome === 'accepted') {
+      setInstallPromptEvent(null)
+      toast('已开始安装 OurTab 到主屏幕')
+    }
+  }, [installPromptEvent, toast])
 
   // If partner hasn't joined yet, prevent stuck partner scope
   useEffect(() => {
@@ -275,6 +334,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         categories,
         refreshCategories,
         theme,
+        resolvedTheme,
+        sunInfo,
         setTheme,
         isOnline,
         pendingOffline,
@@ -295,6 +356,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateStatus,
         checkingUpdate,
         refreshUpdateStatus,
+        canInstallPWA: Boolean(installPromptEvent),
+        promptInstallPWA,
       }}
     >
       {children}
