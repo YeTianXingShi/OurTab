@@ -16,10 +16,13 @@ export default defineConfig({
         theme_color: '#7C5CDB',
         background_color: '#F8F6FC',
         display: 'standalone',
+        display_override: ['standalone', 'minimal-ui'],
         orientation: 'portrait',
-        start_url: '/',
+        start_url: '/?source=pwa',
         scope: '/',
         lang: 'zh-CN',
+        prefer_related_applications: false,
+        categories: ['finance', 'lifestyle'],
         icons: [
           {
             src: '/icon-192.png',

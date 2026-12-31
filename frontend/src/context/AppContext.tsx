@@ -8,15 +8,17 @@ import {
 } from '../lib/offlineQueue'
 import type { Category, NavTab, Transaction, UpdateStatus, ViewScope } from '../types'
 import { installGlobalErrorHandlers, reportClientError } from '../lib/errorReporter'
+import {
+  clearDeferredInstallPrompt,
+  getDeferredInstallPrompt,
+  isStandalonePWA,
+  subscribeInstallPrompt,
+  type BeforeInstallPromptEvent,
+} from '../lib/pwaInstall'
 import { getChengduSunInfo, type ChengduSunInfo } from '../lib/sunTimes'
 import { useAuth } from './AuthContext'
 
 export type ThemeMode = 'auto' | 'light' | 'dark'
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
-}
 
 interface ToastMessage {
   id: number
@@ -55,6 +57,7 @@ interface AppContextValue {
   checkingUpdate: boolean
   refreshUpdateStatus: (force?: boolean) => Promise<UpdateStatus | null>
   canInstallPWA: boolean
+  isStandalone: boolean
   promptInstallPWA: () => Promise<void>
 }
 
@@ -75,7 +78,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return 'auto'
   })
   const [sunInfo, setSunInfo] = useState<ChengduSunInfo>(() => getChengduSunInfo())
-  const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(null)
+  const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(() =>
+    getDeferredInstallPrompt(),
+  )
+  const [isStandalone, setIsStandalone] = useState<boolean>(() => isStandalonePWA())
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
   const [pendingOffline, setPendingOffline] = useState<QueuedTransaction[]>([])
   const [syncingOffline, setSyncingOffline] = useState(false)
@@ -135,18 +141,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [resolvedTheme])
 
-  // Capture browser beforeinstallprompt for 1-tap PWA install on Android / Samsung Internet
+  // Subscribe to early-captured beforeinstallprompt & display-mode changes
   useEffect(() => {
-    const handler = (e: Event) => {
-      e.preventDefault()
-      setInstallPromptEvent(e as BeforeInstallPromptEvent)
-    }
-    const onInstalled = () => setInstallPromptEvent(null)
-    window.addEventListener('beforeinstallprompt', handler)
-    window.addEventListener('appinstalled', onInstalled)
+    const unsub = subscribeInstallPrompt((ev) => setInstallPromptEvent(ev))
+    const mql = window.matchMedia?.('(display-mode: standalone)')
+    const onModeChange = () => setIsStandalone(isStandalonePWA())
+    mql?.addEventListener?.('change', onModeChange)
     return () => {
-      window.removeEventListener('beforeinstallprompt', handler)
-      window.removeEventListener('appinstalled', onInstalled)
+      unsub()
+      mql?.removeEventListener?.('change', onModeChange)
     }
   }, [])
 
@@ -155,8 +158,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await installPromptEvent.prompt()
     const choice = await installPromptEvent.userChoice
     if (choice.outcome === 'accepted') {
-      setInstallPromptEvent(null)
-      toast('已开始安装 OurTab 到主屏幕')
+      clearDeferredInstallPrompt()
+      toast('已开始安装 OurTab 独立应用到主屏幕')
     }
   }, [installPromptEvent, toast])
 
@@ -357,6 +360,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         checkingUpdate,
         refreshUpdateStatus,
         canInstallPWA: Boolean(installPromptEvent),
+        isStandalone,
         promptInstallPWA,
       }}
     >

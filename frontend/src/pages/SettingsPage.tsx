@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ArrowDown,
-  ArrowUp,
   CalendarClock,
   Check,
   Copy,
@@ -15,21 +13,16 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import type { Category, RecurringRule, TxScope, TxType } from '../types'
+import type { RecurringRule, TxScope, TxType } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { useApp, type ThemeMode } from '../context/AppContext'
 import { formatMoney } from '../lib/format'
-import {
-  AVATAR_OPTIONS,
-  CATEGORY_COLOR_OPTIONS,
-  CATEGORY_ICON_OPTIONS,
-  CategoryIcon,
-} from '../lib/icons'
+import { AVATAR_OPTIONS, CategoryIcon } from '../lib/icons'
 import { SystemUpdateCard } from '../components/SystemUpdateCard'
 
 export function SettingsPage() {
   const { user, partner, inviteCode, setInviteCode, refreshMe, logout } = useAuth()
-  const { categories, refreshCategories, theme, resolvedTheme, sunInfo, setTheme, bumpDataVersion, toast } = useApp()
+  const { categories, theme, resolvedTheme, sunInfo, setTheme, bumpDataVersion, toast } = useApp()
 
   // Profile form
   const [displayName, setDisplayName] = useState(user?.displayName || '')
@@ -37,13 +30,6 @@ export function SettingsPage() {
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
-
-  // Category form
-  const [editingCat, setEditingCat] = useState<Category | null>(null)
-  const [catName, setCatName] = useState('')
-  const [catIcon, setCatIcon] = useState('tag')
-  const [catColor, setCatColor] = useState('#D97757')
-  const [catFormOpen, setCatFormOpen] = useState(false)
 
   // Recurring rules
   const [rules, setRules] = useState<RecurringRule[]>([])
@@ -125,67 +111,6 @@ export function SettingsPage() {
       toast('已生成新的配对邀请码')
     } catch (err) {
       toast(err instanceof Error ? err.message : '重新生成失败', 'error')
-    }
-  }
-
-  const openNewCat = () => {
-    setEditingCat(null)
-    setCatName('')
-    setCatIcon('tag')
-    setCatColor('#D97757')
-    setCatFormOpen(true)
-  }
-
-  const openEditCat = (c: Category) => {
-    setEditingCat(c)
-    setCatName(c.name)
-    setCatIcon(c.icon)
-    setCatColor(c.color)
-    setCatFormOpen(true)
-  }
-
-  const handleSaveCategory = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!catName.trim()) return
-    try {
-      if (editingCat) {
-        await api.updateCategory(editingCat.id, { name: catName.trim(), icon: catIcon, color: catColor })
-        toast('已更新支出分类')
-      } else {
-        await api.createCategory({ name: catName.trim(), icon: catIcon, color: catColor })
-        toast('已新增支出分类')
-      }
-      setCatFormOpen(false)
-      await refreshCategories()
-      bumpDataVersion()
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '保存分类失败', 'error')
-    }
-  }
-
-  const handleDeleteCategory = async (c: Category) => {
-    if (!window.confirm(`确定删除支出分类「${c.name}」吗？（已有账单的历史记录会保留）`)) return
-    try {
-      await api.deleteCategory(c.id)
-      toast(`已移除分类「${c.name}」`)
-      await refreshCategories()
-      bumpDataVersion()
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '删除分类失败', 'error')
-    }
-  }
-
-  const moveCategory = async (index: number, dir: -1 | 1) => {
-    const target = index + dir
-    if (target < 0 || target >= expenseCategories.length) return
-    const next = [...expenseCategories]
-    const [moved] = next.splice(index, 1)
-    next.splice(target, 0, moved)
-    try {
-      await api.reorderCategories(next.map((c) => c.id))
-      await refreshCategories()
-    } catch {
-      toast('排序更新失败', 'error')
     }
   }
 
@@ -583,146 +508,42 @@ export function SettingsPage() {
         )}
       </section>
 
-      {/* 3. Categories Manager */}
+      {/* 3. System Preset Categories Showcase (Read-only) */}
       <section className="card">
-        <div className="section-header">
+        <div className="section-header" style={{ marginBottom: 14 }}>
           <div>
-            <h2 className="section-title">分类管理（两人共用）</h2>
-            <div className="section-subtitle">支出分类可自定义与排序；收入固定为三项</div>
+            <h2 className="section-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Lock size={16} style={{ color: 'var(--primary)' }} />
+              系统分类一览
+            </h2>
+            <div className="section-subtitle">收支分类由系统统一预制（支出 {expenseCategories.length} 项 · 收入 {incomeCategories.length} 项），图标与色彩协调一致</div>
           </div>
-          <button id="add-category-btn" className="btn btn-secondary btn-sm" onClick={openNewCat}>
-            <Plus size={14} /> 新增支出分类
-          </button>
         </div>
 
-        {catFormOpen && (
-          <form
-            onSubmit={handleSaveCategory}
-            style={{
-              padding: 14,
-              borderRadius: 14,
-              background: 'var(--bg)',
-              border: '1px solid var(--border-strong)',
-              marginBottom: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-            }}
-          >
-            <strong style={{ fontSize: 14 }}>{editingCat ? '编辑支出分类' : '新增支出分类'}</strong>
-            <input
-              className="input"
-              placeholder="分类名称（如 宠物、咖啡）"
-              maxLength={16}
-              value={catName}
-              onChange={(e) => setCatName(e.target.value)}
-              required
-            />
-            <div>
-              <div className="field-label" style={{ marginBottom: 6 }}>选择图标</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {CATEGORY_ICON_OPTIONS.map((ic) => (
-                  <button
-                    key={ic}
-                    type="button"
-                    className={`emoji-opt ${catIcon === ic ? 'selected' : ''}`}
-                    style={{ width: 36, height: 36 }}
-                    onClick={() => setCatIcon(ic)}
-                  >
-                    <CategoryIcon name={ic} size={17} color={catColor} />
-                  </button>
-                ))}
+        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
+          支出分类（系统预制 {expenseCategories.length} 项）
+        </div>
+        <div className="preset-cat-grid" style={{ marginBottom: 16 }}>
+          {expenseCategories.map((c) => (
+            <div key={c.id} className="preset-cat-chip">
+              <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
+                <CategoryIcon name={c.icon} size={16} color={c.color} />
               </div>
-            </div>
-            <div>
-              <div className="field-label" style={{ marginBottom: 6 }}>选择颜色</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {CATEGORY_COLOR_OPTIONS.map((col) => (
-                  <button
-                    key={col}
-                    type="button"
-                    onClick={() => setCatColor(col)}
-                    style={{
-                      width: 26,
-                      height: 26,
-                      borderRadius: '50%',
-                      background: col,
-                      border: catColor === col ? '3px solid var(--text)' : '2px solid transparent',
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setCatFormOpen(false)}>
-                取消
-              </button>
-              <button type="submit" className="btn btn-sm btn-primary">
-                保存分类
-              </button>
-            </div>
-          </form>
-        )}
-
-        <div className="tx-group-card" style={{ marginBottom: 14 }}>
-          {expenseCategories.map((c, idx) => (
-            <div key={c.id} className="tx-row">
-              <div className="cat-badge" style={{ width: 34, height: 34, backgroundColor: `${c.color}20` }}>
-                <CategoryIcon name={c.icon} size={17} color={c.color} />
-              </div>
-              <div className="tx-main">
-                <span className="tx-cat-name">{c.name}</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <button
-                  className="btn-ghost"
-                  disabled={idx === 0}
-                  onClick={() => moveCategory(idx, -1)}
-                  aria-label="上移"
-                >
-                  <ArrowUp size={15} />
-                </button>
-                <button
-                  className="btn-ghost"
-                  disabled={idx === expenseCategories.length - 1}
-                  onClick={() => moveCategory(idx, 1)}
-                  aria-label="下移"
-                >
-                  <ArrowDown size={15} />
-                </button>
-                <button className="btn btn-sm btn-secondary" onClick={() => openEditCat(c)}>
-                  编辑
-                </button>
-                <button className="btn-ghost" onClick={() => handleDeleteCategory(c)} aria-label="删除">
-                  <Trash2 size={15} style={{ color: 'var(--danger)' }} />
-                </button>
-              </div>
+              <span className="preset-cat-name">{c.name}</span>
             </div>
           ))}
         </div>
 
-        {/* Fixed 3 Income Categories */}
-        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
-          <Lock size={13} /> 收入分类（固定三项）
+        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
+          收入分类（系统预制 {incomeCategories.length} 项）
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <div className="preset-cat-grid">
           {incomeCategories.map((c) => (
-            <div
-              key={c.id}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 7,
-                padding: '7px 12px',
-                borderRadius: 12,
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-                fontSize: 13.5,
-                fontWeight: 600,
-              }}
-            >
-              <CategoryIcon name={c.icon} size={15} color={c.color} />
-              {c.name}
+            <div key={c.id} className="preset-cat-chip">
+              <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
+                <CategoryIcon name={c.icon} size={16} color={c.color} />
+              </div>
+              <span className="preset-cat-name">{c.name}</span>
             </div>
           ))}
         </div>

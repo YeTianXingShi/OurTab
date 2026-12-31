@@ -107,10 +107,54 @@ func TestCoupleFlowBudgetRecurringAndStats(t *testing.T) {
 		t.Fatalf("expected 403 for 3rd user, got %d", rec.Code)
 	}
 
-	// 4. Fixed 3 income categories cannot be modified or deleted
+	// 4. All 16 expense categories and 3 income categories are system-locked presets
+	rec = doReq(t, h, "GET", "/api/categories", nil, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list categories failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var catResp struct {
+		Categories []struct {
+			ID       string `json:"id"`
+			Type     string `json:"type"`
+			IsSystem bool   `json:"isSystem"`
+		} `json:"categories"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &catResp)
+	var expCount, incCount int
+	for _, c := range catResp.Categories {
+		if !c.IsSystem {
+			t.Fatalf("expected all preset categories to be system-locked, got %+v", c)
+		}
+		if c.Type == "expense" {
+			expCount++
+		} else if c.Type == "income" {
+			incCount++
+		}
+	}
+	if expCount != 16 || incCount != 3 {
+		t.Fatalf("expected 16 expense and 3 income preset categories, got %d expense, %d income", expCount, incCount)
+	}
+
+	// All create/update/delete/reorder operations on categories must be forbidden (403)
+	rec = doReq(t, h, "POST", "/api/categories", map[string]any{"name": "自定义", "icon": "tag", "color": "#7C5CDB"}, aliceCookies)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 creating category, got %d", rec.Code)
+	}
+	rec = doReq(t, h, "PUT", "/api/categories/exp_food", map[string]any{"name": "改名", "icon": "tag", "color": "#7C5CDB"}, aliceCookies)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 updating expense category, got %d", rec.Code)
+	}
+	rec = doReq(t, h, "DELETE", "/api/categories/exp_food", nil, aliceCookies)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting expense category, got %d", rec.Code)
+	}
 	rec = doReq(t, h, "DELETE", "/api/categories/inc_salary", nil, aliceCookies)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 deleting income category, got %d", rec.Code)
+	}
+	rec = doReq(t, h, "PUT", "/api/categories/reorder", map[string]any{"ids": []string{"exp_other", "exp_food"}}, aliceCookies)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 reordering categories, got %d", rec.Code)
 	}
 
 	// 5. Alice sets monthly budget ¥5000:

@@ -96,22 +96,27 @@ type seedCategory struct {
 
 var defaultCategories = []seedCategory{
 	// Fixed 3 income categories (system locked)
-	{ID: "inc_salary", Name: "主职工资", Type: "income", Icon: "briefcase", Color: "#5E8B7E", SortOrder: 1, IsSystem: 1},
-	{ID: "inc_fund", Name: "基金收入", Type: "income", Icon: "trending-up", Color: "#3B82A6", SortOrder: 2, IsSystem: 1},
-	{ID: "inc_side", Name: "兼职收入", Type: "income", Icon: "sparkles", Color: "#C9963B", SortOrder: 3, IsSystem: 1},
+	{ID: "inc_salary", Name: "主职工资", Type: "income", Icon: "briefcase", Color: "#3D997D", SortOrder: 1, IsSystem: 1},
+	{ID: "inc_fund", Name: "基金收入", Type: "income", Icon: "trending-up", Color: "#4A89B8", SortOrder: 2, IsSystem: 1},
+	{ID: "inc_side", Name: "兼职收入", Type: "income", Icon: "sparkles", Color: "#C8943E", SortOrder: 3, IsSystem: 1},
 
-	// Default customizable expense categories
-	{ID: "exp_food", Name: "餐饮", Type: "expense", Icon: "utensils", Color: "#D97757", SortOrder: 1, IsSystem: 0},
-	{ID: "exp_daily", Name: "日用", Type: "expense", Icon: "shopping-basket", Color: "#6B8E78", SortOrder: 2, IsSystem: 0},
-	{ID: "exp_housing", Name: "住房水电", Type: "expense", Icon: "home", Color: "#5B7FA6", SortOrder: 3, IsSystem: 0},
-	{ID: "exp_transport", Name: "交通", Type: "expense", Icon: "train-front", Color: "#7A82AB", SortOrder: 4, IsSystem: 0},
-	{ID: "exp_shopping", Name: "购物", Type: "expense", Icon: "shopping-bag", Color: "#C96A7B", SortOrder: 5, IsSystem: 0},
-	{ID: "exp_dating", Name: "约会娱乐", Type: "expense", Icon: "heart", Color: "#D46B82", SortOrder: 6, IsSystem: 0},
-	{ID: "exp_health", Name: "医疗", Type: "expense", Icon: "stethoscope", Color: "#4E9A8E", SortOrder: 7, IsSystem: 0},
-	{ID: "exp_travel", Name: "旅行", Type: "expense", Icon: "plane", Color: "#4D8EC4", SortOrder: 8, IsSystem: 0},
-	{ID: "exp_gift", Name: "人情", Type: "expense", Icon: "gift", Color: "#C88A4B", SortOrder: 9, IsSystem: 0},
-	{ID: "exp_study", Name: "学习", Type: "expense", Icon: "book-open", Color: "#7D73A8", SortOrder: 10, IsSystem: 0},
-	{ID: "exp_other", Name: "其他", Type: "expense", Icon: "tag", Color: "#8E857B", SortOrder: 11, IsSystem: 0},
+	// Fixed 16 preset expense categories (system locked for unified icons & labels)
+	{ID: "exp_food", Name: "餐饮", Type: "expense", Icon: "utensils", Color: "#D97757", SortOrder: 1, IsSystem: 1},
+	{ID: "exp_drinks", Name: "饮品零食", Type: "expense", Icon: "coffee", Color: "#C88A4B", SortOrder: 2, IsSystem: 1},
+	{ID: "exp_daily", Name: "日用", Type: "expense", Icon: "shopping-basket", Color: "#5F9B7E", SortOrder: 3, IsSystem: 1},
+	{ID: "exp_housing", Name: "住房水电", Type: "expense", Icon: "home", Color: "#5B7FA6", SortOrder: 4, IsSystem: 1},
+	{ID: "exp_transport", Name: "交通", Type: "expense", Icon: "train-front", Color: "#6C78B8", SortOrder: 5, IsSystem: 1},
+	{ID: "exp_shopping", Name: "购物", Type: "expense", Icon: "shopping-bag", Color: "#C96A88", SortOrder: 6, IsSystem: 1},
+	{ID: "exp_beauty", Name: "服饰美妆", Type: "expense", Icon: "shirt", Color: "#B56CC4", SortOrder: 7, IsSystem: 1},
+	{ID: "exp_dating", Name: "约会娱乐", Type: "expense", Icon: "heart", Color: "#D9627D", SortOrder: 8, IsSystem: 1},
+	{ID: "exp_digital", Name: "数码通讯", Type: "expense", Icon: "smartphone", Color: "#7C5CDB", SortOrder: 9, IsSystem: 1},
+	{ID: "exp_health", Name: "医疗健康", Type: "expense", Icon: "stethoscope", Color: "#3E9B8C", SortOrder: 10, IsSystem: 1},
+	{ID: "exp_fitness", Name: "运动健身", Type: "expense", Icon: "dumbbell", Color: "#4B9E75", SortOrder: 11, IsSystem: 1},
+	{ID: "exp_pet", Name: "宠物", Type: "expense", Icon: "paw", Color: "#D18A56", SortOrder: 12, IsSystem: 1},
+	{ID: "exp_travel", Name: "旅行", Type: "expense", Icon: "plane", Color: "#4A90C8", SortOrder: 13, IsSystem: 1},
+	{ID: "exp_gift", Name: "人情", Type: "expense", Icon: "gift", Color: "#C4749E", SortOrder: 14, IsSystem: 1},
+	{ID: "exp_study", Name: "学习", Type: "expense", Icon: "book-open", Color: "#8368C7", SortOrder: 15, IsSystem: 1},
+	{ID: "exp_other", Name: "其他", Type: "expense", Icon: "tag", Color: "#8B82A3", SortOrder: 16, IsSystem: 1},
 }
 
 func (s *Store) migrate() error {
@@ -119,20 +124,21 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("apply schema: %w", err)
 	}
 
-	// Ensure fixed 3 income categories always exist and stay locked
-	var expenseCount int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM categories WHERE type = 'expense'`).Scan(&expenseCount); err != nil {
-		return err
-	}
-
+	// Upsert all preset system categories (16 expense + 3 income) so both new and existing
+	// deployments stay aligned on unified names, icons, colors, ordering, and system lock.
 	for _, c := range defaultCategories {
-		if c.Type == "expense" && expenseCount > 0 {
-			continue
-		}
 		_, err := s.DB.Exec(
-			`INSERT OR IGNORE INTO categories (id, name, type, icon, color, sort_order, is_system, is_archived)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-			c.ID, c.Name, c.Type, c.Icon, c.Color, c.SortOrder, c.IsSystem,
+			`INSERT INTO categories (id, name, type, icon, color, sort_order, is_system, is_archived)
+			 VALUES (?, ?, ?, ?, ?, ?, 1, 0)
+			 ON CONFLICT(id) DO UPDATE SET
+			   name = excluded.name,
+			   type = excluded.type,
+			   icon = excluded.icon,
+			   color = excluded.color,
+			   sort_order = excluded.sort_order,
+			   is_system = 1,
+			   is_archived = 0`,
+			c.ID, c.Name, c.Type, c.Icon, c.Color, c.SortOrder,
 		)
 		if err != nil {
 			return fmt.Errorf("seed category %s: %w", c.ID, err)

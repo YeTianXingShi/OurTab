@@ -242,7 +242,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
             aria-label="记一笔"
             onClick={() => openCreateSheet()}
           >
-            <Plus size={26} strokeWidth={2.5} />
+            <Plus size={20} strokeWidth={2.75} />
+            <span>记一笔</span>
           </button>
         </div>
 

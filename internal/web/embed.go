@@ -37,7 +37,7 @@ func SPAHandler() http.Handler {
 		case "manifest.webmanifest":
 			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		case "sw.js":
+		case "sw.js", "registerSW.js":
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 			w.Header().Set("Service-Worker-Allowed", "/")

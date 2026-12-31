@@ -1,12 +1,25 @@
-import { useState } from 'react'
-import { ArrowDownToLine, CheckCircle2, ExternalLink, RefreshCw, Smartphone, Sparkles } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowDownToLine, CheckCircle2, ExternalLink, RefreshCw, ShieldCheck, Smartphone, Sparkles } from 'lucide-react'
 import { api } from '../lib/api'
 import { useApp } from '../context/AppContext'
+import { isSamsungInternet } from '../lib/pwaInstall'
 
 export function SystemUpdateCard() {
-  const { updateStatus, checkingUpdate, refreshUpdateStatus, toast, canInstallPWA, promptInstallPWA } = useApp()
+  const { updateStatus, checkingUpdate, refreshUpdateStatus, toast, canInstallPWA, isStandalone, promptInstallPWA } = useApp()
   const [applying, setApplying] = useState(false)
   const [restartPhase, setRestartPhase] = useState('')
+  const [swReady, setSwReady] = useState(false)
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => setSwReady(Boolean(reg?.active || reg?.waiting || reg?.installing)))
+      .catch(() => setSwReady(false))
+  }, [])
+
+  const isSecure = typeof window !== 'undefined' ? window.isSecureContext : false
+  const isSamsung = isSamsungInternet()
 
   const handleManualCheck = async () => {
     const res = await refreshUpdateStatus(true)
@@ -97,13 +110,13 @@ export function SystemUpdateCard() {
           </div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {canInstallPWA && (
+            {canInstallPWA && !isStandalone && (
               <button
                 id="install-pwa-btn"
                 className="btn btn-primary btn-sm"
                 onClick={promptInstallPWA}
               >
-                <Smartphone size={14} /> 安装到主屏幕
+                <Smartphone size={14} /> 安装独立应用
               </button>
             )}
             <button
@@ -206,6 +219,76 @@ export function SystemUpdateCard() {
             </span>
           </div>
         )}
+
+        {/* Standalone PWA Mode & Samsung Internet Guide */}
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 14,
+            borderTop: '1px solid var(--border)',
+          }}
+        >
+          {isStandalone ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, color: 'var(--text-secondary)' }}>
+              <ShieldCheck size={15} style={{ color: 'var(--income)', flexShrink: 0 }} />
+              <span>当前已运行在独立应用（PWA）无地址栏模式</span>
+            </div>
+          ) : (
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: 14,
+                background: 'var(--bg)',
+                border: '1px solid var(--border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 9,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Smartphone size={15} style={{ color: 'var(--primary)' }} />
+                  桌面独立全屏应用（隐藏地址栏与导航栏）
+                </div>
+                {canInstallPWA && (
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={promptInstallPWA}
+                  >
+                    <Smartphone size={13} /> 一键安装独立应用
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 12 }}>
+                <span className="pill pill-personal">
+                  {isSecure ? '✓ HTTPS 安全连接' : '✕ 需 HTTPS 域名'}
+                </span>
+                <span className="pill pill-personal">
+                  {swReady ? '✓ 离线引擎已就绪' : '… 离线引擎加载中'}
+                </span>
+                <span className="pill pill-personal">
+                  当前：浏览器标签页{isSamsung ? '（三星浏览器）' : ''}
+                </span>
+              </div>
+
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
+                <div>
+                  <strong>三星默认浏览器隐藏地址栏步骤：</strong>
+                </div>
+                <div>
+                  1. 若桌面已有旧的 OurTab 图标（打开会显示地址栏或带浏览器小角标），请先<strong>删除旧快捷方式</strong>（网页更新不会把旧书签自动转为独立应用）。
+                </div>
+                <div>
+                  2. 点击上方「一键安装独立应用」，或点击三星浏览器地址栏右侧的 <strong>「↓ 安装图标」</strong> / 菜单「添加页面至 → 主屏幕」，并在弹窗中选择 <strong>「安装」</strong>。
+                </div>
+                <div>
+                  3. 若部分国行系统下三星浏览器仅提供书签「添加」而非「安装」，可在三星浏览器 <strong>设置 → 布局和菜单</strong> 开启「隐藏状态栏 / 滚动时隐藏工具栏」，或使用 <strong>Chrome 浏览器</strong>「安装应用」获得完全无栏全屏体验。
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
 
       {applying && (

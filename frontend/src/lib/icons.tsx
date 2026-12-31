@@ -53,44 +53,6 @@ const ICON_MAP: Record<string, React.ComponentType<{ size?: number; strokeWidth?
   receipt: Receipt,
 }
 
-export const CATEGORY_ICON_OPTIONS = [
-  'utensils',
-  'coffee',
-  'shopping-basket',
-  'home',
-  'train-front',
-  'car',
-  'shopping-bag',
-  'shirt',
-  'heart',
-  'gamepad',
-  'stethoscope',
-  'plane',
-  'gift',
-  'book-open',
-  'paw',
-  'smartphone',
-  'dumbbell',
-  'music',
-  'receipt',
-  'tag',
-]
-
-export const CATEGORY_COLOR_OPTIONS = [
-  '#7C5CDB',
-  '#9B6CE8',
-  '#5A72D6',
-  '#C96A9B',
-  '#D97757',
-  '#2E8B75',
-  '#4D8EC4',
-  '#D46B82',
-  '#C88A4B',
-  '#6B8E78',
-  '#8E85A8',
-  '#B86B8B',
-]
-
 export const AVATAR_OPTIONS = ['🍑', '🥑', '🍊', '🍓', '🐻', '🐱', '🐶', '🦊', '🐰', '🐼', '🌻', '🌙']
 
 export function CategoryIcon({

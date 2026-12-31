@@ -88,16 +88,8 @@ export const api = {
   }) => request<{ user: User }>('/api/me', { method: 'PUT', body: JSON.stringify(body) }),
   regenerateInvite: () => request<{ inviteCode: string }>('/api/invite/regenerate', { method: 'POST' }),
 
-  // Categories
+  // Categories (system-locked presets)
   listCategories: () => request<{ categories: Category[] }>('/api/categories'),
-  createCategory: (body: { name: string; icon: string; color: string }) =>
-    request<{ category: Category }>('/api/categories', { method: 'POST', body: JSON.stringify(body) }),
-  updateCategory: (id: string, body: { name: string; icon: string; color: string }) =>
-    request<{ category: Category }>(`/api/categories/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-  deleteCategory: (id: string) =>
-    request<{ deleted?: boolean; archived?: boolean }>(`/api/categories/${id}`, { method: 'DELETE' }),
-  reorderCategories: (ids: string[]) =>
-    request<{ ok: boolean }>('/api/categories/reorder', { method: 'PUT', body: JSON.stringify({ ids }) }),
 
   // Transactions
   listTransactions: (params: {
