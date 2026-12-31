@@ -113,7 +113,8 @@ func TestCoupleFlowBudgetRecurringAndStats(t *testing.T) {
 		t.Fatalf("expected 403 deleting income category, got %d", rec.Code)
 	}
 
-	// 5. Alice sets monthly budget ¥5000 + Food sub-budget ¥1500
+	// 5. Alice sets monthly budget ¥5000:
+	// 5a. Sub-budgets not summing to total budget must be rejected (400)
 	rec = doReq(t, h, "PUT", "/api/budgets", map[string]any{
 		"totalBudgetCents": 500000,
 		"cycleStartDay":    1,
@@ -121,8 +122,57 @@ func TestCoupleFlowBudgetRecurringAndStats(t *testing.T) {
 			{"categoryId": "exp_food", "budgetCents": 150000},
 		},
 	}, aliceCookies)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sub-budget sum < total, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5b. Sub-budgets exceeding total budget must be rejected (400)
+	rec = doReq(t, h, "PUT", "/api/budgets", map[string]any{
+		"totalBudgetCents": 500000,
+		"cycleStartDay":    1,
+		"categoryBudgets": []map[string]any{
+			{"categoryId": "exp_food", "budgetCents": 300000},
+			{"categoryId": "exp_other", "budgetCents": 250000},
+		},
+	}, aliceCookies)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sub-budget sum > total, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5c. Duplicate category sub-budget must be rejected (400)
+	rec = doReq(t, h, "PUT", "/api/budgets", map[string]any{
+		"totalBudgetCents": 500000,
+		"cycleStartDay":    1,
+		"categoryBudgets": []map[string]any{
+			{"categoryId": "exp_food", "budgetCents": 250000},
+			{"categoryId": "exp_food", "budgetCents": 250000},
+		},
+	}, aliceCookies)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for duplicate category sub-budget, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5d. Empty category sub-budgets (total budget only) must succeed (200)
+	rec = doReq(t, h, "PUT", "/api/budgets", map[string]any{
+		"totalBudgetCents": 500000,
+		"cycleStartDay":    1,
+		"categoryBudgets":  []map[string]any{},
+	}, aliceCookies)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("save budget failed: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 for total-only budget, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5e. Exact sub-budget sum == total budget (1500 + 3500 = 5000) must succeed (200)
+	rec = doReq(t, h, "PUT", "/api/budgets", map[string]any{
+		"totalBudgetCents": 500000,
+		"cycleStartDay":    1,
+		"categoryBudgets": []map[string]any{
+			{"categoryId": "exp_food", "budgetCents": 150000},
+			{"categoryId": "exp_other", "budgetCents": 350000},
+		},
+	}, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save balanced budget failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	today := time.Now().Format("2006-01-02")

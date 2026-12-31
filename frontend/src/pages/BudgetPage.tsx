@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, Plus, Trash2 } from 'lucide-react'
+import { AlertCircle, Check, CheckCircle2, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { api } from '../lib/api'
 import type { BudgetSummary } from '../types'
 import { useAuth } from '../context/AuthContext'
@@ -10,6 +10,17 @@ import { CategoryIcon } from '../lib/icons'
 interface DraftCatBudget {
   categoryId: string
   yuan: string
+}
+
+function parseYuanToCents(raw: string): number {
+  const v = parseFloat(raw)
+  if (Number.isNaN(v) || v <= 0) return 0
+  return Math.round(v * 100)
+}
+
+function centsToInput(cents: number): string {
+  const yuan = cents / 100
+  return Number.isInteger(yuan) ? String(yuan) : yuan.toFixed(2)
 }
 
 export function BudgetPage() {
@@ -31,12 +42,12 @@ export function BudgetPage() {
       const res = await api.getBudgetSummary(viewScope)
       setSummary(res)
       if (viewScope === 'mine') {
-        setTotalYuan(res.totalBudgetCents > 0 ? String(res.totalBudgetCents / 100) : '')
+        setTotalYuan(res.totalBudgetCents > 0 ? centsToInput(res.totalBudgetCents) : '')
         setCycleStartDay(res.cycleStartDay || 1)
         setCatDrafts(
           res.categoryBudgets.map((cb) => ({
             categoryId: cb.categoryId,
-            yuan: String(cb.budgetCents / 100),
+            yuan: centsToInput(cb.budgetCents),
           })),
         )
       }
@@ -49,6 +60,16 @@ export function BudgetPage() {
     loadSummary()
   }, [loadSummary, dataVersion])
 
+  const totalBudgetCents = parseYuanToCents(totalYuan)
+  const allocatedCents = useMemo(
+    () => catDrafts.reduce((sum, d) => sum + parseYuanToCents(d.yuan), 0),
+    [catDrafts],
+  )
+  const diffCents = totalBudgetCents - allocatedCents
+  const hasSubBudgets = catDrafts.length > 0
+  const hasEmptySubBudget = catDrafts.some((d) => parseYuanToCents(d.yuan) <= 0)
+  const subBudgetBalanced = !hasSubBudgets || (totalBudgetCents > 0 && !hasEmptySubBudget && diffCents === 0)
+
   const addCatDraft = () => {
     const used = new Set(catDrafts.map((d) => d.categoryId))
     const next = expenseCategories.find((c) => !used.has(c.id))
@@ -56,7 +77,32 @@ export function BudgetPage() {
       toast('所有支出分类都已设置子预算')
       return
     }
-    setCatDrafts((prev) => [...prev, { categoryId: next.id, yuan: '' }])
+    // Pre-fill remaining unallocated budget for effortless balancing
+    const prefill = diffCents > 0 ? centsToInput(diffCents) : ''
+    setCatDrafts((prev) => [...prev, { categoryId: next.id, yuan: prefill }])
+  }
+
+  const fillRemainingToOther = () => {
+    if (diffCents <= 0) return
+    const otherCat = expenseCategories.find((c) => c.id === 'exp_other') || expenseCategories[expenseCategories.length - 1]
+    const used = new Set(catDrafts.map((d) => d.categoryId))
+    if (otherCat && !used.has(otherCat.id)) {
+      setCatDrafts((prev) => [...prev, { categoryId: otherCat.id, yuan: centsToInput(diffCents) }])
+      return
+    }
+    // If "其他" already exists, add remaining to it; else add to last item
+    const targetIdx = otherCat
+      ? catDrafts.findIndex((d) => d.categoryId === otherCat.id)
+      : catDrafts.length - 1
+    if (targetIdx >= 0) {
+      setCatDrafts((prev) =>
+        prev.map((item, i) =>
+          i === targetIdx
+            ? { ...item, yuan: centsToInput(parseYuanToCents(item.yuan) + diffCents) }
+            : item,
+        ),
+      )
+    }
   }
 
   const handleSave = async (e: React.FormEvent) => {
@@ -66,19 +112,40 @@ export function BudgetPage() {
       toast('请输入有效的月度总预算', 'error')
       return
     }
+    const targetTotalCents = Math.round(totalNum * 100)
 
     const parsedCats: { categoryId: string; budgetCents: number }[] = []
+    const seen = new Set<string>()
     for (const d of catDrafts) {
-      const v = parseFloat(d.yuan)
-      if (!Number.isNaN(v) && v > 0 && d.categoryId) {
-        parsedCats.push({ categoryId: d.categoryId, budgetCents: Math.round(v * 100) })
+      const cents = parseYuanToCents(d.yuan)
+      if (cents <= 0) {
+        toast('请填写所有已添加分类子预算的金额（或删除空项）', 'error')
+        return
+      }
+      if (seen.has(d.categoryId)) {
+        toast('存在重复的分类子预算，请调整后再保存', 'error')
+        return
+      }
+      seen.add(d.categoryId)
+      parsedCats.push({ categoryId: d.categoryId, budgetCents: cents })
+    }
+
+    if (parsedCats.length > 0) {
+      if (targetTotalCents <= 0) {
+        toast('请先设置大于 0 的月度总预算', 'error')
+        return
+      }
+      const sum = parsedCats.reduce((acc, item) => acc + item.budgetCents, 0)
+      if (sum !== targetTotalCents) {
+        toast(`分类子预算累计（${formatMoney(sum)}）必须等于月度总预算（${formatMoney(targetTotalCents)}）`, 'error')
+        return
       }
     }
 
     setSaving(true)
     try {
       const updated = await api.saveBudgets({
-        totalBudgetCents: Math.round(totalNum * 100),
+        totalBudgetCents: targetTotalCents,
         cycleStartDay,
         categoryBudgets: parsedCats,
       })
@@ -193,7 +260,7 @@ export function BudgetPage() {
                 className="input num"
                 type="number"
                 min="0"
-                step="1"
+                step="0.01"
                 placeholder="例如 5000"
                 value={totalYuan}
                 onChange={(e) => setTotalYuan(e.target.value)}
@@ -223,7 +290,7 @@ export function BudgetPage() {
             <div className="section-header">
               <div>
                 <h3 className="section-title" style={{ fontSize: 15 }}>分类子预算（可选）</h3>
-                <div className="section-subtitle">为餐饮、购物等重点分类单独设上限</div>
+                <div className="section-subtitle">设置后，各项分类子预算累计必须等于月度总预算</div>
               </div>
               <button type="button" id="add-cat-budget-btn" className="btn btn-secondary btn-sm" onClick={addCatDraft}>
                 <Plus size={14} /> 添加分类预算
@@ -232,58 +299,118 @@ export function BudgetPage() {
 
             {catDrafts.length === 0 ? (
               <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>
-                暂未设置分类子预算，点击右上角按需添加
+                暂未设置分类子预算，点击右上角按需分配月度总预算
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {catDrafts.map((draft, idx) => (
-                  <div
-                    key={`${draft.categoryId}-${idx}`}
-                    style={{ display: 'grid', gridTemplateColumns: '1fr 130px 38px', gap: 8, alignItems: 'center' }}
-                  >
-                    <select
-                      className="select"
-                      value={draft.categoryId}
-                      onChange={(e) =>
-                        setCatDrafts((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, categoryId: e.target.value } : item)),
-                        )
-                      }
-                    >
-                      {expenseCategories.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      className="input num"
-                      type="number"
-                      min="0"
-                      step="1"
-                      placeholder="金额（元）"
-                      value={draft.yuan}
-                      onChange={(e) =>
-                        setCatDrafts((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, yuan: e.target.value } : item)),
-                        )
-                      }
-                    />
+                {/* Live allocation balance banner */}
+                <div
+                  style={{
+                    padding: '10px 13px',
+                    borderRadius: 12,
+                    background: subBudgetBalanced
+                      ? 'var(--income-soft)'
+                      : diffCents < 0
+                        ? 'var(--danger-soft)'
+                        : 'var(--warning-soft)',
+                    color: subBudgetBalanced
+                      ? 'var(--income)'
+                      : diffCents < 0
+                        ? 'var(--danger)'
+                        : 'var(--warning)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    fontSize: 13,
+                    fontWeight: 600,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                    {subBudgetBalanced ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                    <span className="num">
+                      {subBudgetBalanced
+                        ? `已全部分配：${formatMoney(allocatedCents)} = 月度总预算 ${formatMoney(totalBudgetCents)}`
+                        : totalBudgetCents <= 0
+                          ? '请先填写大于 0 的月度总预算'
+                          : diffCents > 0
+                            ? `已分配 ${formatMoney(allocatedCents)}，还差 ${formatMoney(diffCents)} 才能等于月度总预算`
+                            : diffCents < 0
+                              ? `已分配 ${formatMoney(allocatedCents)}，超出月度总预算 ${formatMoney(Math.abs(diffCents))}`
+                              : '存在金额为空或 0 的分类项，请填写或移除'}
+                    </span>
+                  </div>
+                  {diffCents > 0 && totalBudgetCents > 0 && (
                     <button
                       type="button"
-                      className="btn-ghost"
-                      aria-label="删除该项"
-                      onClick={() => setCatDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                      className="btn btn-sm btn-secondary"
+                      onClick={fillRemainingToOther}
                     >
-                      <Trash2 size={16} style={{ color: 'var(--danger)' }} />
+                      <Sparkles size={13} /> 剩余填入「其他」
                     </button>
-                  </div>
-                ))}
+                  )}
+                </div>
+
+                {catDrafts.map((draft, idx) => {
+                  const usedByOthers = new Set(
+                    catDrafts.filter((_, i) => i !== idx).map((d) => d.categoryId),
+                  )
+                  return (
+                    <div
+                      key={`${draft.categoryId}-${idx}`}
+                      style={{ display: 'grid', gridTemplateColumns: '1fr 130px 38px', gap: 8, alignItems: 'center' }}
+                    >
+                      <select
+                        className="select"
+                        value={draft.categoryId}
+                        onChange={(e) =>
+                          setCatDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, categoryId: e.target.value } : item)),
+                          )
+                        }
+                      >
+                        {expenseCategories.map((c) => (
+                          <option key={c.id} value={c.id} disabled={usedByOthers.has(c.id)}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        className="input num"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="金额（元）"
+                        value={draft.yuan}
+                        onChange={(e) =>
+                          setCatDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, yuan: e.target.value } : item)),
+                          )
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        aria-label="删除该项"
+                        onClick={() => setCatDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 size={16} style={{ color: 'var(--danger)' }} />
+                      </button>
+                    </div>
+                  )
+                })}
               </div>
             )}
           </div>
 
-          <button id="save-budget-btn" type="submit" className="btn btn-primary" disabled={saving} style={{ alignSelf: 'flex-start' }}>
+          <button
+            id="save-budget-btn"
+            type="submit"
+            className="btn btn-primary"
+            disabled={saving || !subBudgetBalanced}
+            style={{ alignSelf: 'flex-start' }}
+          >
             <Check size={16} /> {saving ? '保存中...' : '保存预算配置'}
           </button>
         </form>

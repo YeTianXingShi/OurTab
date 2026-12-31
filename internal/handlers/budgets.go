@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -219,6 +220,50 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	type cleanCatBudget struct {
+		CategoryID  string
+		BudgetCents int64
+	}
+	seenCats := make(map[string]struct{}, len(req.CategoryBudgets))
+	validCats := make([]cleanCatBudget, 0, len(req.CategoryBudgets))
+	var catSumCents int64
+
+	for _, cb := range req.CategoryBudgets {
+		catID := strings.TrimSpace(cb.CategoryID)
+		if catID == "" {
+			continue
+		}
+		if cb.BudgetCents < 0 {
+			writeError(w, http.StatusBadRequest, "分类子预算不能为负数")
+			return
+		}
+		if cb.BudgetCents == 0 {
+			continue
+		}
+		if _, dup := seenCats[catID]; dup {
+			writeError(w, http.StatusBadRequest, "存在重复的支出分类子预算，请合并后再保存")
+			return
+		}
+		seenCats[catID] = struct{}{}
+		validCats = append(validCats, cleanCatBudget{CategoryID: catID, BudgetCents: cb.BudgetCents})
+		catSumCents += cb.BudgetCents
+	}
+
+	if len(validCats) > 0 {
+		if req.TotalBudgetCents <= 0 {
+			writeError(w, http.StatusBadRequest, "请先设置大于 0 的月度总预算，再分配分类子预算")
+			return
+		}
+		if catSumCents != req.TotalBudgetCents {
+			writeError(
+				w,
+				http.StatusBadRequest,
+				fmt.Sprintf("分类子预算累计（¥%.2f）必须等于月度总预算（¥%.2f）", float64(catSumCents)/100, float64(req.TotalBudgetCents)/100),
+			)
+			return
+		}
+	}
+
 	tx, err := s.Store.DB.Begin()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "启动预算保存事务失败")
@@ -254,9 +299,11 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "重置分类预算失败")
 		return
 	}
-	for _, cb := range req.CategoryBudgets {
-		if cb.CategoryID == "" || cb.BudgetCents <= 0 {
-			continue
+	for _, cb := range validCats {
+		var catType string
+		if err := tx.QueryRow(`SELECT type FROM categories WHERE id = ?`, cb.CategoryID).Scan(&catType); err != nil || catType != "expense" {
+			writeError(w, http.StatusBadRequest, "分类子预算仅支持有效的支出分类")
+			return
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO budgets (id, user_id, category_id, amount_cents, updated_at)
