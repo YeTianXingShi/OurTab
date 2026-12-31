@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,23 +14,333 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	recurringFreqDay   = "day"
+	recurringFreqWeek  = "week"
+	recurringFreqMonth = "month"
+	recurringFreqYear  = "year"
+
+	recurringMaxAdvanceDays    = 30
+	recurringShortLookbackDays = 7  // day / week lookback cap
+	recurringLongLookbackDays  = 60 // month / year lookback cap
+)
+
 func validatePeriodYM(s string) bool {
 	if len(s) != 7 {
 		return false
 	}
-	_, err := time.Parse("2006-01", s)
-	return err == nil
+	parsed, err := time.Parse("2006-01", s)
+	return err == nil && parsed.Format("2006-01") == s
+}
+
+func parseCalendarDate(s string) (time.Time, bool) {
+	if len(s) != 10 {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse("2006-01-02", s)
+	if err != nil || parsed.Format("2006-01-02") != s {
+		return time.Time{}, false
+	}
+	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC), true
+}
+
+func calendarDayDiff(from, to time.Time) int {
+	f := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
+	t := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC)
+	return int(t.Sub(f) / (24 * time.Hour))
+}
+
+func clampedMonthDate(year int, month time.Month, day int) time.Time {
+	maxDay := daysInMonth(year, month)
+	d := day
+	if d < 1 {
+		d = 1
+	}
+	if d > maxDay {
+		d = maxDay
+	}
+	return time.Date(year, month, d, 0, 0, 0, 0, time.UTC)
+}
+
+func normalizeRecurringRule(rule *models.RecurringRule, startYM string) {
+	switch rule.Frequency {
+	case recurringFreqDay, recurringFreqWeek, recurringFreqMonth, recurringFreqYear:
+	default:
+		rule.Frequency = recurringFreqMonth
+	}
+	if rule.Interval < 1 {
+		rule.Interval = 1
+	}
+	if rule.AdvanceDays < 0 {
+		rule.AdvanceDays = 0
+	}
+	if rule.AdvanceDays > recurringMaxAdvanceDays {
+		rule.AdvanceDays = recurringMaxAdvanceDays
+	}
+	if _, ok := parseCalendarDate(rule.StartDate); !ok {
+		ym := startYM
+		if !validatePeriodYM(ym) && len(rule.CreatedAt) >= 7 {
+			ym = rule.CreatedAt[:7]
+		}
+		if parsedYM, err := time.Parse("2006-01", ym); err == nil {
+			rule.StartDate = clampedMonthDate(parsedYM.Year(), parsedYM.Month(), rule.DayOfMonth).Format("2006-01-02")
+		}
+	}
+	if rule.DayOfMonth < 1 || rule.DayOfMonth > 31 {
+		if sd, ok := parseCalendarDate(rule.StartDate); ok {
+			rule.DayOfMonth = sd.Day()
+		} else {
+			rule.DayOfMonth = 1
+		}
+	}
+	if rule.EndDate != "" {
+		if _, ok := parseCalendarDate(rule.EndDate); !ok {
+			rule.EndDate = ""
+		}
+	}
+}
+
+func recurringOccurrenceAt(rule models.RecurringRule, k int) (time.Time, bool) {
+	if k < 0 {
+		return time.Time{}, false
+	}
+	start, ok := parseCalendarDate(rule.StartDate)
+	if !ok {
+		return time.Time{}, false
+	}
+	interval := rule.Interval
+	if interval < 1 {
+		interval = 1
+	}
+
+	switch rule.Frequency {
+	case recurringFreqDay:
+		return start.AddDate(0, 0, k*interval), true
+	case recurringFreqWeek:
+		return start.AddDate(0, 0, k*interval*7), true
+	case recurringFreqYear:
+		targetYear := start.Year() + k*interval
+		return clampedMonthDate(targetYear, start.Month(), start.Day()), true
+	default: // month
+		anchorDay := rule.DayOfMonth
+		if anchorDay < 1 || anchorDay > 31 {
+			anchorDay = start.Day()
+		}
+		totalMonths := (start.Year()*12 + int(start.Month()-1)) + k*interval
+		targetYear := totalMonths / 12
+		targetMonth := time.Month(totalMonths%12 + 1)
+		return clampedMonthDate(targetYear, targetMonth, anchorDay), true
+	}
+}
+
+// recurringIndexAtOrBefore returns the largest index k >= 0 such that occurrence(k) <= target.
+// Returns -1 if start > target or start is invalid.
+func recurringIndexAtOrBefore(rule models.RecurringRule, target time.Time) int {
+	start, ok := parseCalendarDate(rule.StartDate)
+	if !ok {
+		return -1
+	}
+	t := time.Date(target.Year(), target.Month(), target.Day(), 0, 0, 0, 0, time.UTC)
+	if start.After(t) {
+		return -1
+	}
+	interval := rule.Interval
+	if interval < 1 {
+		interval = 1
+	}
+
+	var k int
+	switch rule.Frequency {
+	case recurringFreqDay:
+		return calendarDayDiff(start, t) / interval
+	case recurringFreqWeek:
+		return calendarDayDiff(start, t) / (interval * 7)
+	case recurringFreqYear:
+		yearDiff := t.Year() - start.Year()
+		if yearDiff < 0 {
+			return -1
+		}
+		k = yearDiff / interval
+	default: // month
+		monthDiff := (t.Year()-start.Year())*12 + int(t.Month()-start.Month())
+		if monthDiff < 0 {
+			return -1
+		}
+		k = monthDiff / interval
+	}
+
+	for {
+		next, ok := recurringOccurrenceAt(rule, k+1)
+		if !ok || next.After(t) {
+			break
+		}
+		k++
+	}
+	for k >= 0 {
+		cur, ok := recurringOccurrenceAt(rule, k)
+		if !ok || !cur.After(t) {
+			break
+		}
+		k--
+	}
+	return k
+}
+
+func isOccurrenceHandled(handled map[string]bool, ruleID string, due time.Time) bool {
+	if handled[ruleID+"|"+due.Format("2006-01-02")] {
+		return true
+	}
+	if handled[ruleID+"|"+due.Format("2006-01")] {
+		return true
+	}
+	return false
+}
+
+func computePendingForRule(rule models.RecurringRule, today time.Time, handled map[string]bool) []models.PendingRecurringItem {
+	start, ok := parseCalendarDate(rule.StartDate)
+	if !ok {
+		return nil
+	}
+	todayUTC := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
+	endDate, hasEnd := parseCalendarDate(rule.EndDate)
+
+	horizon := todayUTC.AddDate(0, 0, rule.AdvanceDays)
+	if hasEnd && endDate.Before(horizon) {
+		horizon = endDate
+	}
+	if start.After(horizon) {
+		return nil
+	}
+
+	withinEnd := func(d time.Time) bool {
+		return !hasEnd || !d.After(endDate)
+	}
+
+	candidates := make([]time.Time, 0, 4)
+
+	switch rule.Frequency {
+	case recurringFreqDay, recurringFreqWeek:
+		minDate := todayUTC.AddDate(0, 0, -recurringShortLookbackDays)
+		kBeforeMin := recurringIndexAtOrBefore(rule, minDate.AddDate(0, 0, -1))
+		k := kBeforeMin + 1
+		if k < 0 {
+			k = 0
+		}
+		upcomingAdded := false
+		for step := 0; step < 32; step++ {
+			due, ok := recurringOccurrenceAt(rule, k+step)
+			if !ok || due.After(horizon) || !withinEnd(due) {
+				break
+			}
+			if due.Before(minDate) {
+				continue
+			}
+			if isOccurrenceHandled(handled, rule.ID, due) {
+				continue
+			}
+			if due.After(todayUTC) {
+				if upcomingAdded {
+					break
+				}
+				upcomingAdded = true
+			}
+			candidates = append(candidates, due)
+		}
+	default: // month / year
+		kLast := recurringIndexAtOrBefore(rule, todayUTC)
+		if kLast >= 0 {
+			lastDue, ok := recurringOccurrenceAt(rule, kLast)
+			if ok {
+				// If current month's occurrence has already arrived, allow 1 previous occurrence carryover (within 60d)
+				if kLast > 0 && lastDue.Year() == todayUTC.Year() && lastDue.Month() == todayUTC.Month() {
+					if prevDue, okPrev := recurringOccurrenceAt(rule, kLast-1); okPrev && withinEnd(prevDue) && calendarDayDiff(prevDue, todayUTC) <= recurringLongLookbackDays {
+						candidates = append(candidates, prevDue)
+					}
+				}
+				if withinEnd(lastDue) && calendarDayDiff(lastDue, todayUTC) <= recurringLongLookbackDays {
+					candidates = append(candidates, lastDue)
+				}
+			}
+		}
+		// Advance reminder: next occurrence strictly after today within horizon
+		if nextDue, ok := recurringOccurrenceAt(rule, kLast+1); ok && nextDue.After(todayUTC) && !nextDue.After(horizon) && withinEnd(nextDue) {
+			candidates = append(candidates, nextDue)
+		}
+	}
+
+	items := make([]models.PendingRecurringItem, 0, len(candidates))
+	for _, due := range candidates {
+		if isOccurrenceHandled(handled, rule.ID, due) {
+			continue
+		}
+		daysUntil := calendarDayDiff(todayUTC, due)
+		status := "due"
+		if daysUntil > 0 {
+			status = "upcoming"
+		} else if daysUntil < 0 {
+			status = "overdue"
+		}
+		dueStr := due.Format("2006-01-02")
+		items = append(items, models.PendingRecurringItem{
+			Rule:          rule,
+			PeriodYM:      due.Format("2006-01"),
+			DueDate:       dueStr,
+			EffectiveDate: dueStr,
+			Status:        status,
+			DaysUntilDue:  daysUntil,
+		})
+	}
+	return items
+}
+
+func computeNextDueForRule(rule models.RecurringRule, today time.Time, handled map[string]bool) (nextDue string, ended bool) {
+	if _, ok := parseCalendarDate(rule.StartDate); !ok {
+		return "", false
+	}
+	todayUTC := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
+	endDate, hasEnd := parseCalendarDate(rule.EndDate)
+
+	k := recurringIndexAtOrBefore(rule, todayUTC)
+	if k < 0 {
+		k = 0
+	}
+	for step := 0; step < 64; step++ {
+		due, ok := recurringOccurrenceAt(rule, k+step)
+		if !ok {
+			break
+		}
+		if hasEnd && due.After(endDate) {
+			return "", true
+		}
+		if due.Before(todayUTC) {
+			continue
+		}
+		if isOccurrenceHandled(handled, rule.ID, due) {
+			continue
+		}
+		return due.Format("2006-01-02"), false
+	}
+	if hasEnd {
+		return "", true
+	}
+	return "", false
 }
 
 func (s *Server) HandleListRecurring(w http.ResponseWriter, r *http.Request) {
 	myID := auth.UserIDFromContext(r.Context())
+	nowLocal := s.now()
+	todayStr := nowLocal.Format("2006-01-02")
+
 	rows, err := s.Store.DB.Query(`
 		SELECT r.id, r.user_id, r.title, r.type, r.amount_cents, r.category_id,
-		       c.name, c.icon, c.color, r.scope, r.day_of_month, r.note, r.active, r.created_at
+		       c.name, c.icon, c.color, r.scope, r.day_of_month,
+		       COALESCE(r.frequency, 'month'), COALESCE(r.interval_value, 1),
+		       COALESCE(r.start_date, ''), COALESCE(r.end_date, ''), COALESCE(r.advance_days, 0),
+		       COALESCE(r.start_ym, ''), r.note, r.active, r.created_at
 		FROM recurring_rules r
 		JOIN categories c ON c.id = r.category_id
 		WHERE r.user_id = ?
-		ORDER BY r.active DESC, r.day_of_month ASC, r.created_at DESC
+		ORDER BY r.active DESC, r.created_at DESC
 	`, myID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取固定周期账单失败")
@@ -41,21 +352,84 @@ func (s *Server) HandleListRecurring(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var item models.RecurringRule
 		var activeInt int
+		var startYM string
 		if err := rows.Scan(
 			&item.ID, &item.UserID, &item.Title, &item.Type, &item.AmountCents, &item.CategoryID,
 			&item.CategoryName, &item.CategoryIcon, &item.CategoryColor, &item.Scope,
-			&item.DayOfMonth, &item.Note, &activeInt, &item.CreatedAt,
+			&item.DayOfMonth, &item.Frequency, &item.Interval,
+			&item.StartDate, &item.EndDate, &item.AdvanceDays,
+			&startYM, &item.Note, &activeInt, &item.CreatedAt,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "解析周期规则失败")
 			return
 		}
 		item.Active = activeInt == 1
+		normalizeRecurringRule(&item, startYM)
 		list = append(list, item)
 	}
 	if err := rows.Err(); err != nil {
 		writeError(w, http.StatusInternalServerError, "遍历周期规则失败")
 		return
 	}
+
+	// Load handled occurrences from today onward (including current month YYYY-MM fallback) to compute accurate nextDueDate
+	handled := make(map[string]bool)
+	occRows, err := s.Store.DB.Query(`
+		SELECT o.rule_id, o.period_ym
+		FROM recurring_occurrences o
+		JOIN recurring_rules r ON r.id = o.rule_id
+		WHERE r.user_id = ? AND (o.period_ym >= ? OR o.period_ym = ?)
+	`, myID, todayStr, nowLocal.Format("2006-01"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取周期处理记录失败")
+		return
+	}
+	defer occRows.Close()
+	for occRows.Next() {
+		var rid, key string
+		if err := occRows.Scan(&rid, &key); err != nil {
+			writeError(w, http.StatusInternalServerError, "解析周期处理记录失败")
+			return
+		}
+		handled[rid+"|"+key] = true
+	}
+	if err := occRows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "遍历周期处理记录失败")
+		return
+	}
+
+	for i := range list {
+		nextDue, ended := computeNextDueForRule(list[i], nowLocal, handled)
+		list[i].NextDueDate = nextDue
+		list[i].Ended = ended
+	}
+
+	// Sort: active & not ended (by nextDueDate ASC), then paused & not ended, then ended
+	sort.SliceStable(list, func(i, j int) bool {
+		rank := func(r models.RecurringRule) int {
+			if r.Ended {
+				return 2
+			}
+			if !r.Active {
+				return 1
+			}
+			return 0
+		}
+		ri, rj := rank(list[i]), rank(list[j])
+		if ri != rj {
+			return ri < rj
+		}
+		if list[i].NextDueDate != list[j].NextDueDate {
+			if list[i].NextDueDate == "" {
+				return false
+			}
+			if list[j].NextDueDate == "" {
+				return true
+			}
+			return list[i].NextDueDate < list[j].NextDueDate
+		}
+		return list[i].CreatedAt > list[j].CreatedAt
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{"rules": list})
 }
@@ -66,9 +440,106 @@ type recurringPayload struct {
 	AmountCents int64  `json:"amountCents"`
 	CategoryID  string `json:"categoryId"`
 	Scope       string `json:"scope"`
+	Frequency   string `json:"frequency"`
+	Interval    int    `json:"interval"`
+	StartDate   string `json:"startDate"`
+	EndDate     string `json:"endDate"`
+	AdvanceDays int    `json:"advanceDays"`
 	DayOfMonth  int    `json:"dayOfMonth"`
 	Note        string `json:"note"`
 	Active      *bool  `json:"active"`
+}
+
+func validateRecurringPayload(req *recurringPayload, nowLocal time.Time) (freq string, interval int, startDate string, endDate string, advanceDays int, dayOfMonth int, errMsg string) {
+	req.Title = strings.TrimSpace(req.Title)
+	if req.Title == "" || utf8.RuneCountInString(req.Title) > 32 {
+		return "", 0, "", "", 0, 0, "账单名称需在 1-32 字以内"
+	}
+	if req.Type != "expense" && req.Type != "income" {
+		return "", 0, "", "", 0, 0, "类型无效"
+	}
+	if req.AmountCents <= 0 || req.AmountCents > MaxAmountCents {
+		return "", 0, "", "", 0, 0, "金额需大于 0 且不超过 1 亿元"
+	}
+	if req.Scope != "personal" && req.Scope != "shared" {
+		req.Scope = "personal"
+	}
+
+	freq = strings.TrimSpace(req.Frequency)
+	if freq == "" {
+		freq = recurringFreqMonth
+	}
+	switch freq {
+	case recurringFreqDay, recurringFreqWeek, recurringFreqMonth, recurringFreqYear:
+	default:
+		return "", 0, "", "", 0, 0, "重复周期单位无效"
+	}
+
+	interval = req.Interval
+	if interval == 0 {
+		interval = 1
+	}
+	maxInterval := 60
+	switch freq {
+	case recurringFreqDay:
+		maxInterval = 365
+	case recurringFreqWeek:
+		maxInterval = 52
+	case recurringFreqMonth:
+		maxInterval = 60
+	case recurringFreqYear:
+		maxInterval = 10
+	}
+	if interval < 1 || interval > maxInterval {
+		return "", 0, "", "", 0, 0, fmt.Sprintf("重复间隔需在 1-%d 之间", maxInterval)
+	}
+
+	advanceDays = req.AdvanceDays
+	if advanceDays < 0 || advanceDays > recurringMaxAdvanceDays {
+		return "", 0, "", "", 0, 0, fmt.Sprintf("提前提醒天数需在 0-%d 天之间", recurringMaxAdvanceDays)
+	}
+
+	startDate = strings.TrimSpace(req.StartDate)
+	if startDate != "" {
+		parsedStart, ok := parseCalendarDate(startDate)
+		if !ok || parsedStart.Year() < 2000 || parsedStart.Year() > 2100 {
+			return "", 0, "", "", 0, 0, "首次到期日格式必须为 YYYY-MM-DD"
+		}
+		dayOfMonth = parsedStart.Day()
+	} else {
+		// Backward-compatible legacy payload with dayOfMonth only
+		if freq != recurringFreqMonth {
+			return "", 0, "", "", 0, 0, "请选择首次到期日"
+		}
+		if req.DayOfMonth < 1 || req.DayOfMonth > 31 {
+			return "", 0, "", "", 0, 0, "每月提醒日期需在 1-31 号之间"
+		}
+		dayOfMonth = req.DayOfMonth
+		curMax := daysInMonth(nowLocal.Year(), nowLocal.Month())
+		effDay := dayOfMonth
+		if effDay > curMax {
+			effDay = curMax
+		}
+		if nowLocal.Day() > effDay {
+			nextMonth := time.Date(nowLocal.Year(), nowLocal.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+			startDate = clampedMonthDate(nextMonth.Year(), nextMonth.Month(), dayOfMonth).Format("2006-01-02")
+		} else {
+			startDate = clampedMonthDate(nowLocal.Year(), nowLocal.Month(), dayOfMonth).Format("2006-01-02")
+		}
+	}
+
+	endDate = strings.TrimSpace(req.EndDate)
+	if endDate != "" {
+		parsedEnd, ok := parseCalendarDate(endDate)
+		if !ok || parsedEnd.Year() < 2000 || parsedEnd.Year() > 2100 {
+			return "", 0, "", "", 0, 0, "截止日期格式必须为 YYYY-MM-DD"
+		}
+		if endDate < startDate {
+			return "", 0, "", "", 0, 0, "截止日期不能早于首次到期日"
+		}
+	}
+
+	return freq, interval, startDate, endDate, advanceDays, dayOfMonth, ""
 }
 
 func (s *Server) HandleCreateRecurring(w http.ResponseWriter, r *http.Request) {
@@ -78,25 +549,12 @@ func (s *Server) HandleCreateRecurring(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式不正确")
 		return
 	}
-	req.Title = strings.TrimSpace(req.Title)
-	if req.Title == "" || utf8.RuneCountInString(req.Title) > 32 {
-		writeError(w, http.StatusBadRequest, "账单名称需在 1-32 字以内")
+
+	nowLocal := s.now()
+	freq, interval, startDate, endDate, advanceDays, dayOfMonth, errMsg := validateRecurringPayload(&req, nowLocal)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, errMsg)
 		return
-	}
-	if req.Type != "expense" && req.Type != "income" {
-		writeError(w, http.StatusBadRequest, "类型无效")
-		return
-	}
-	if req.AmountCents <= 0 || req.AmountCents > MaxAmountCents {
-		writeError(w, http.StatusBadRequest, "金额需大于 0 且不超过 1 亿元")
-		return
-	}
-	if req.DayOfMonth < 1 || req.DayOfMonth > 31 {
-		writeError(w, http.StatusBadRequest, "每月提醒日期需在 1-31 号之间")
-		return
-	}
-	if req.Scope != "personal" && req.Scope != "shared" {
-		req.Scope = "personal"
 	}
 
 	var catType string
@@ -106,30 +564,23 @@ func (s *Server) HandleCreateRecurring(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := uuid.NewString()
-	nowLocal := s.now()
 	nowUTC := time.Now().UTC().Format(time.RFC3339)
 	activeInt := 1
 	if req.Active != nil && !*req.Active {
 		activeInt = 0
 	}
-
-	// If the chosen reminder day has already passed in the current month, start reminding from next month
-	// instead of immediately surfacing a retroactive past-due item on creation.
-	effectiveDay := req.DayOfMonth
-	maxDay := daysInMonth(nowLocal.Year(), nowLocal.Month())
-	if effectiveDay > maxDay {
-		effectiveDay = maxDay
-	}
-	startYM := nowLocal.Format("2006-01")
-	if nowLocal.Day() > effectiveDay {
-		nextMonth := time.Date(nowLocal.Year(), nowLocal.Month()+1, 1, 0, 0, 0, 0, nowLocal.Location())
-		startYM = nextMonth.Format("2006-01")
-	}
+	startYM := startDate[:7]
 
 	if _, err := s.Store.DB.Exec(`
-		INSERT INTO recurring_rules (id, user_id, title, type, amount_cents, category_id, scope, day_of_month, note, active, start_ym, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, myID, req.Title, req.Type, req.AmountCents, req.CategoryID, req.Scope, req.DayOfMonth, strings.TrimSpace(req.Note), activeInt, startYM, nowUTC); err != nil {
+		INSERT INTO recurring_rules (
+			id, user_id, title, type, amount_cents, category_id, scope,
+			day_of_month, frequency, interval_value, start_date, end_date, advance_days,
+			note, active, start_ym, created_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, myID, req.Title, req.Type, req.AmountCents, req.CategoryID, req.Scope,
+		dayOfMonth, freq, interval, startDate, endDate, advanceDays,
+		strings.TrimSpace(req.Note), activeInt, startYM, nowUTC); err != nil {
 		writeError(w, http.StatusInternalServerError, "创建周期规则失败")
 		return
 	}
@@ -141,8 +592,13 @@ func (s *Server) HandleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
 	myID := auth.UserIDFromContext(r.Context())
 	id := r.PathValue("id")
 
-	var ownerID string
-	err := s.Store.DB.QueryRow(`SELECT user_id FROM recurring_rules WHERE id = ?`, id).Scan(&ownerID)
+	var ownerID, existingStartDate, existingEndDate, existingFreq string
+	var existingInterval, existingAdvance, existingDay int
+	err := s.Store.DB.QueryRow(`
+		SELECT user_id, COALESCE(frequency, 'month'), COALESCE(interval_value, 1),
+		       COALESCE(start_date, ''), COALESCE(end_date, ''), COALESCE(advance_days, 0), day_of_month
+		FROM recurring_rules WHERE id = ?
+	`, id).Scan(&ownerID, &existingFreq, &existingInterval, &existingStartDate, &existingEndDate, &existingAdvance, &existingDay)
 	if err == sql.ErrNoRows {
 		writeError(w, http.StatusNotFound, "周期规则不存在")
 		return
@@ -161,25 +617,29 @@ func (s *Server) HandleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式不正确")
 		return
 	}
-	req.Title = strings.TrimSpace(req.Title)
-	if req.Title == "" || utf8.RuneCountInString(req.Title) > 32 {
-		writeError(w, http.StatusBadRequest, "账单名称需在 1-32 字以内")
-		return
+
+	// Preserve existing schedule fields when legacy callers update without passing new fields
+	if strings.TrimSpace(req.Frequency) == "" && strings.TrimSpace(req.StartDate) == "" {
+		req.Frequency = existingFreq
+		if req.Interval == 0 {
+			req.Interval = existingInterval
+		}
+		if req.StartDate == "" && req.DayOfMonth == existingDay {
+			req.StartDate = existingStartDate
+		}
+		if req.EndDate == "" {
+			req.EndDate = existingEndDate
+		}
+		if req.AdvanceDays == 0 {
+			req.AdvanceDays = existingAdvance
+		}
 	}
-	if req.Type != "expense" && req.Type != "income" {
-		writeError(w, http.StatusBadRequest, "类型无效")
+
+	nowLocal := s.now()
+	freq, interval, startDate, endDate, advanceDays, dayOfMonth, errMsg := validateRecurringPayload(&req, nowLocal)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, errMsg)
 		return
-	}
-	if req.AmountCents <= 0 || req.AmountCents > MaxAmountCents {
-		writeError(w, http.StatusBadRequest, "金额需大于 0 且不超过 1 亿元")
-		return
-	}
-	if req.DayOfMonth < 1 || req.DayOfMonth > 31 {
-		writeError(w, http.StatusBadRequest, "每月提醒日期需在 1-31 号之间")
-		return
-	}
-	if req.Scope != "personal" && req.Scope != "shared" {
-		req.Scope = "personal"
 	}
 
 	var catType string
@@ -192,12 +652,17 @@ func (s *Server) HandleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
 	if req.Active != nil && !*req.Active {
 		activeInt = 0
 	}
+	startYM := startDate[:7]
 
 	if _, err := s.Store.DB.Exec(`
 		UPDATE recurring_rules
-		SET title = ?, type = ?, amount_cents = ?, category_id = ?, scope = ?, day_of_month = ?, note = ?, active = ?
+		SET title = ?, type = ?, amount_cents = ?, category_id = ?, scope = ?,
+		    day_of_month = ?, frequency = ?, interval_value = ?, start_date = ?, end_date = ?, advance_days = ?,
+		    start_ym = ?, note = ?, active = ?
 		WHERE id = ? AND user_id = ?
-	`, req.Title, req.Type, req.AmountCents, req.CategoryID, req.Scope, req.DayOfMonth, strings.TrimSpace(req.Note), activeInt, id, myID); err != nil {
+	`, req.Title, req.Type, req.AmountCents, req.CategoryID, req.Scope,
+		dayOfMonth, freq, interval, startDate, endDate, advanceDays,
+		startYM, strings.TrimSpace(req.Note), activeInt, id, myID); err != nil {
 		writeError(w, http.StatusInternalServerError, "更新周期规则失败")
 		return
 	}
@@ -220,9 +685,9 @@ func (s *Server) HandleDeleteRecurring(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-// HandleListPendingRecurring returns all active recurring rules that are due in the previous month
-// (up to 1 month lookback so cross-month reminders are not silently lost) or the current month
-// and have not yet been confirmed or skipped. Never auto-deducts budget.
+// HandleListPendingRecurring returns active recurring occurrences that are overdue (within adaptive lookback),
+// due today, or within their configured advance reminder window, and have not yet been confirmed or skipped.
+// Never auto-deducts budget.
 func (s *Server) HandleListPendingRecurring(w http.ResponseWriter, r *http.Request) {
 	myID := auth.UserIDFromContext(r.Context())
 	now := s.now()
@@ -232,20 +697,16 @@ func (s *Server) HandleListPendingRecurring(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	curYear, curMonth, todayDay := now.Year(), now.Month(), now.Day()
-	curYM := fmt.Sprintf("%04d-%02d", curYear, int(curMonth))
-	prevTime := time.Date(curYear, curMonth-1, 1, 0, 0, 0, 0, now.Location())
-	prevYear, prevMonth := prevTime.Year(), prevTime.Month()
-	prevYM := fmt.Sprintf("%04d-%02d", prevYear, int(prevMonth))
-
 	rows, err := s.Store.DB.Query(`
 		SELECT r.id, r.user_id, r.title, r.type, r.amount_cents, r.category_id,
-		       c.name, c.icon, c.color, r.scope, r.day_of_month, r.note, r.active,
-		       COALESCE(r.start_ym, ''), r.created_at
+		       c.name, c.icon, c.color, r.scope, r.day_of_month,
+		       COALESCE(r.frequency, 'month'), COALESCE(r.interval_value, 1),
+		       COALESCE(r.start_date, ''), COALESCE(r.end_date, ''), COALESCE(r.advance_days, 0),
+		       COALESCE(r.start_ym, ''), r.note, r.active, r.created_at
 		FROM recurring_rules r
 		JOIN categories c ON c.id = r.category_id
 		WHERE r.user_id = ? AND r.active = 1
-		ORDER BY r.day_of_month ASC, r.created_at ASC
+		ORDER BY r.created_at ASC
 	`, myID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取待确认账单失败")
@@ -253,50 +714,58 @@ func (s *Server) HandleListPendingRecurring(w http.ResponseWriter, r *http.Reque
 	}
 	defer rows.Close()
 
-	type ruleWithStart struct {
-		rule    models.RecurringRule
-		startYM string
-	}
-	var rules []ruleWithStart
+	rules := make([]models.RecurringRule, 0)
 	for rows.Next() {
-		var rs ruleWithStart
+		var rule models.RecurringRule
 		var activeInt int
+		var startYM string
 		if err := rows.Scan(
-			&rs.rule.ID, &rs.rule.UserID, &rs.rule.Title, &rs.rule.Type, &rs.rule.AmountCents, &rs.rule.CategoryID,
-			&rs.rule.CategoryName, &rs.rule.CategoryIcon, &rs.rule.CategoryColor, &rs.rule.Scope,
-			&rs.rule.DayOfMonth, &rs.rule.Note, &activeInt, &rs.startYM, &rs.rule.CreatedAt,
+			&rule.ID, &rule.UserID, &rule.Title, &rule.Type, &rule.AmountCents, &rule.CategoryID,
+			&rule.CategoryName, &rule.CategoryIcon, &rule.CategoryColor, &rule.Scope,
+			&rule.DayOfMonth, &rule.Frequency, &rule.Interval,
+			&rule.StartDate, &rule.EndDate, &rule.AdvanceDays,
+			&startYM, &rule.Note, &activeInt, &rule.CreatedAt,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "解析待确认账单失败")
 			return
 		}
-		rs.rule.Active = activeInt == 1
-		rules = append(rules, rs)
+		rule.Active = activeInt == 1
+		normalizeRecurringRule(&rule, startYM)
+		rules = append(rules, rule)
 	}
 	if err := rows.Err(); err != nil {
 		writeError(w, http.StatusInternalServerError, "遍历待确认账单失败")
 		return
 	}
 
-	// Fetch all handled occurrences for prevYM and curYM for this user's rules
+	// Fetch handled occurrences within lookback..horizon window (plus legacy YYYY-MM rows)
+	todayUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	minDateStr := todayUTC.AddDate(0, 0, -(recurringLongLookbackDays + 5)).Format("2006-01-02")
+	maxDateStr := todayUTC.AddDate(0, 0, recurringMaxAdvanceDays+5).Format("2006-01-02")
+	minYMStr := todayUTC.AddDate(0, -3, 0).Format("2006-01")
+	maxYMStr := todayUTC.AddDate(0, 2, 0).Format("2006-01")
+
 	handled := make(map[string]bool)
 	occRows, err := s.Store.DB.Query(`
 		SELECT o.rule_id, o.period_ym
 		FROM recurring_occurrences o
 		JOIN recurring_rules r ON r.id = o.rule_id
-		WHERE r.user_id = ? AND o.period_ym IN (?, ?)
-	`, myID, prevYM, curYM)
+		WHERE r.user_id = ?
+		  AND ((length(o.period_ym) = 10 AND o.period_ym BETWEEN ? AND ?)
+		       OR (length(o.period_ym) = 7 AND o.period_ym BETWEEN ? AND ?))
+	`, myID, minDateStr, maxDateStr, minYMStr, maxYMStr)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取周期确认记录失败")
 		return
 	}
 	defer occRows.Close()
 	for occRows.Next() {
-		var rid, pym string
-		if err := occRows.Scan(&rid, &pym); err != nil {
+		var rid, key string
+		if err := occRows.Scan(&rid, &key); err != nil {
 			writeError(w, http.StatusInternalServerError, "解析周期确认记录失败")
 			return
 		}
-		handled[rid+"|"+pym] = true
+		handled[rid+"|"+key] = true
 	}
 	if err := occRows.Err(); err != nil {
 		writeError(w, http.StatusInternalServerError, "遍历周期确认记录失败")
@@ -304,57 +773,49 @@ func (s *Server) HandleListPendingRecurring(w http.ResponseWriter, r *http.Reque
 	}
 
 	pending := make([]models.PendingRecurringItem, 0)
-	prevMaxDay := daysInMonth(prevYear, prevMonth)
-	curMaxDay := daysInMonth(curYear, curMonth)
-
-	// 1. Previous month carryover (at most 1 month lookback, only if rule was active for prevYM)
-	for _, rs := range rules {
-		ruleStart := rs.startYM
-		if ruleStart == "" && len(rs.rule.CreatedAt) >= 7 {
-			ruleStart = rs.rule.CreatedAt[:7]
-		}
-		if ruleStart != "" && prevYM < ruleStart {
-			continue
-		}
-		if handled[rs.rule.ID+"|"+prevYM] {
-			continue
-		}
-		effDay := rs.rule.DayOfMonth
-		if effDay > prevMaxDay {
-			effDay = prevMaxDay
-		}
-		pending = append(pending, models.PendingRecurringItem{
-			Rule:          rs.rule,
-			PeriodYM:      prevYM,
-			EffectiveDate: fmt.Sprintf("%04d-%02d-%02d", prevYear, int(prevMonth), effDay),
-		})
+	for _, rule := range rules {
+		items := computePendingForRule(rule, now, handled)
+		pending = append(pending, items...)
 	}
 
-	// 2. Current month due items
-	for _, rs := range rules {
-		if rs.startYM != "" && curYM < rs.startYM {
-			continue
+	sort.SliceStable(pending, func(i, j int) bool {
+		if pending[i].DueDate != pending[j].DueDate {
+			return pending[i].DueDate < pending[j].DueDate
 		}
-		if handled[rs.rule.ID+"|"+curYM] {
-			continue
-		}
-		effDay := rs.rule.DayOfMonth
-		if effDay > curMaxDay {
-			effDay = curMaxDay
-		}
-		if todayDay >= effDay {
-			pending = append(pending, models.PendingRecurringItem{
-				Rule:          rs.rule,
-				PeriodYM:      curYM,
-				EffectiveDate: fmt.Sprintf("%04d-%02d-%02d", curYear, int(curMonth), effDay),
-			})
-		}
-	}
+		return pending[i].Rule.CreatedAt < pending[j].Rule.CreatedAt
+	})
 
 	writeJSON(w, http.StatusOK, map[string]any{"pending": pending})
 }
 
+func resolveOccurrenceKey(ruleDayOfMonth int, dueDate, periodYM string, nowLocal time.Time) (string, bool) {
+	dueDate = strings.TrimSpace(dueDate)
+	if dueDate != "" {
+		if _, ok := parseCalendarDate(dueDate); !ok {
+			return "", false
+		}
+		return dueDate, true
+	}
+
+	periodYM = strings.TrimSpace(periodYM)
+	if periodYM == "" {
+		return nowLocal.Format("2006-01-02"), true
+	}
+	if len(periodYM) == 10 {
+		if _, ok := parseCalendarDate(periodYM); !ok {
+			return "", false
+		}
+		return periodYM, true
+	}
+	if validatePeriodYM(periodYM) {
+		parsed, _ := time.Parse("2006-01", periodYM)
+		return clampedMonthDate(parsed.Year(), parsed.Month(), ruleDayOfMonth).Format("2006-01-02"), true
+	}
+	return "", false
+}
+
 type confirmRecurringRequest struct {
+	DueDate     string  `json:"dueDate"`
 	PeriodYM    string  `json:"periodYm"`
 	AmountCents *int64  `json:"amountCents"`
 	OccurredOn  string  `json:"occurredOn"`
@@ -368,14 +829,6 @@ func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) 
 
 	var req confirmRecurringRequest
 	_ = decodeJSON(r, &req)
-	req.PeriodYM = strings.TrimSpace(req.PeriodYM)
-	if req.PeriodYM == "" {
-		req.PeriodYM = s.now().Format("2006-01")
-	}
-	if !validatePeriodYM(req.PeriodYM) {
-		writeError(w, http.StatusBadRequest, "周期月份格式必须为 YYYY-MM")
-		return
-	}
 
 	tx, err := s.Store.DB.Begin()
 	if err != nil {
@@ -406,8 +859,17 @@ func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	occKey, ok := resolveOccurrenceKey(rule.DayOfMonth, req.DueDate, req.PeriodYM, s.now())
+	if !ok {
+		writeError(w, http.StatusBadRequest, "期次日期格式不正确，需为 YYYY-MM-DD 或 YYYY-MM")
+		return
+	}
+
 	var exists int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ? AND period_ym = ?`, ruleID, req.PeriodYM).Scan(&exists); err != nil {
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ? AND (period_ym = ? OR period_ym = ?)`,
+		ruleID, occKey, occKey[:7],
+	).Scan(&exists); err != nil {
 		writeError(w, http.StatusInternalServerError, "检查周期处理状态失败")
 		return
 	}
@@ -454,7 +916,7 @@ func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) 
 	if _, err := tx.Exec(`
 		INSERT INTO recurring_occurrences (id, rule_id, period_ym, status, transaction_id, acted_at)
 		VALUES (?, ?, ?, 'confirmed', ?, ?)
-	`, uuid.NewString(), rule.ID, req.PeriodYM, txID, now); err != nil {
+	`, uuid.NewString(), rule.ID, occKey, txID, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "标记周期完成失败")
 		return
 	}
@@ -473,6 +935,7 @@ func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) 
 }
 
 type skipRecurringRequest struct {
+	DueDate  string `json:"dueDate"`
 	PeriodYM string `json:"periodYm"`
 }
 
@@ -482,18 +945,12 @@ func (s *Server) HandleSkipRecurring(w http.ResponseWriter, r *http.Request) {
 
 	var req skipRecurringRequest
 	_ = decodeJSON(r, &req)
-	req.PeriodYM = strings.TrimSpace(req.PeriodYM)
-	if req.PeriodYM == "" {
-		req.PeriodYM = s.now().Format("2006-01")
-	}
-	if !validatePeriodYM(req.PeriodYM) {
-		writeError(w, http.StatusBadRequest, "周期月份格式必须为 YYYY-MM")
-		return
-	}
 
 	var ownerID string
-	var activeInt int
-	err := s.Store.DB.QueryRow(`SELECT user_id, active FROM recurring_rules WHERE id = ?`, ruleID).Scan(&ownerID, &activeInt)
+	var activeInt, dayOfMonth int
+	err := s.Store.DB.QueryRow(
+		`SELECT user_id, active, day_of_month FROM recurring_rules WHERE id = ?`, ruleID,
+	).Scan(&ownerID, &activeInt, &dayOfMonth)
 	if err == sql.ErrNoRows || ownerID != myID {
 		writeError(w, http.StatusNotFound, "周期规则不存在")
 		return
@@ -507,11 +964,17 @@ func (s *Server) HandleSkipRecurring(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	occKey, ok := resolveOccurrenceKey(dayOfMonth, req.DueDate, req.PeriodYM, s.now())
+	if !ok {
+		writeError(w, http.StatusBadRequest, "期次日期格式不正确，需为 YYYY-MM-DD 或 YYYY-MM")
+		return
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.Store.DB.Exec(`
 		INSERT OR IGNORE INTO recurring_occurrences (id, rule_id, period_ym, status, acted_at)
 		VALUES (?, ?, ?, 'skipped', ?)
-	`, uuid.NewString(), ruleID, req.PeriodYM, now); err != nil {
+	`, uuid.NewString(), ruleID, occKey, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "跳过本期失败")
 		return
 	}

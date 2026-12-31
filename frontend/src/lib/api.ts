@@ -200,7 +200,11 @@ export const api = {
     amountCents: number
     categoryId: string
     scope: TxScope
-    dayOfMonth: number
+    frequency: 'day' | 'week' | 'month' | 'year'
+    interval: number
+    startDate: string
+    endDate: string
+    advanceDays: number
     note: string
     active?: boolean
   }) => request<{ id: string }>('/api/recurring', { method: 'POST', body: JSON.stringify(body) }),
@@ -212,7 +216,11 @@ export const api = {
       amountCents: number
       categoryId: string
       scope: TxScope
-      dayOfMonth: number
+      frequency: 'day' | 'week' | 'month' | 'year'
+      interval: number
+      startDate: string
+      endDate: string
+      advanceDays: number
       note: string
       active: boolean
     },
@@ -223,16 +231,23 @@ export const api = {
     request<{ pending: PendingRecurringItem[] }>('/api/recurring/pending', { signal }),
   confirmRecurring: (
     id: string,
-    body: { periodYm: string; amountCents?: number; occurredOn?: string; note?: string; scope?: TxScope },
+    body: {
+      dueDate: string
+      periodYm?: string
+      amountCents?: number
+      occurredOn?: string
+      note?: string
+      scope?: TxScope
+    },
   ) =>
     request<{ transaction: Transaction }>(`/api/recurring/${id}/confirm`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  skipRecurring: (id: string, periodYm: string) =>
+  skipRecurring: (id: string, dueDate: string, periodYm?: string) =>
     request<{ skipped: boolean }>(`/api/recurring/${id}/skip`, {
       method: 'POST',
-      body: JSON.stringify({ periodYm }),
+      body: JSON.stringify({ dueDate, periodYm }),
     }),
 
   // Stats & Calendar

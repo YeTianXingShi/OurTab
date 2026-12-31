@@ -3,6 +3,7 @@ package db
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 const schemaSQL = `
@@ -83,6 +84,11 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
 	category_id TEXT NOT NULL REFERENCES categories(id),
 	scope TEXT NOT NULL DEFAULT 'personal' CHECK(scope IN ('personal', 'shared')),
 	day_of_month INTEGER NOT NULL CHECK(day_of_month BETWEEN 1 AND 31),
+	frequency TEXT NOT NULL DEFAULT 'month',
+	interval_value INTEGER NOT NULL DEFAULT 1,
+	start_date TEXT NOT NULL DEFAULT '',
+	end_date TEXT NOT NULL DEFAULT '',
+	advance_days INTEGER NOT NULL DEFAULT 0,
 	note TEXT NOT NULL DEFAULT '',
 	active INTEGER NOT NULL DEFAULT 1,
 	start_ym TEXT NOT NULL DEFAULT '',
@@ -183,6 +189,25 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("recurring_rules", "start_ym", `ALTER TABLE recurring_rules ADD COLUMN start_ym TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("recurring_rules", "frequency", `ALTER TABLE recurring_rules ADD COLUMN frequency TEXT NOT NULL DEFAULT 'month'`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("recurring_rules", "interval_value", `ALTER TABLE recurring_rules ADD COLUMN interval_value INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("recurring_rules", "start_date", `ALTER TABLE recurring_rules ADD COLUMN start_date TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("recurring_rules", "end_date", `ALTER TABLE recurring_rules ADD COLUMN end_date TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("recurring_rules", "advance_days", `ALTER TABLE recurring_rules ADD COLUMN advance_days INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+
+	if err := s.backfillRecurringData(); err != nil {
+		return err
+	}
 
 	// Backfill uploads ownership table from existing transactions so legacy photos stay owned by their creator
 	if _, err := s.DB.Exec(`
@@ -212,6 +237,130 @@ func (s *Store) migrate() error {
 		)
 		if err != nil {
 			return fmt.Errorf("seed category %s: %w", c.ID, err)
+		}
+	}
+
+	return nil
+}
+
+func clampedDateForYM(ym string, dayOfMonth int) (string, bool) {
+	parsed, err := time.Parse("2006-01", ym)
+	if err != nil {
+		return "", false
+	}
+	maxDay := time.Date(parsed.Year(), parsed.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	d := dayOfMonth
+	if d < 1 {
+		d = 1
+	}
+	if d > maxDay {
+		d = maxDay
+	}
+	return fmt.Sprintf("%04d-%02d-%02d", parsed.Year(), int(parsed.Month()), d), true
+}
+
+// backfillRecurringData migrates legacy monthly-only recurring_rules (missing start_date) and
+// legacy YYYY-MM recurring_occurrences rows into YYYY-MM-DD occurrence keys without losing day_of_month anchor precision.
+func (s *Store) backfillRecurringData() error {
+	// 1. Backfill recurring_rules.start_date for legacy rows
+	rows, err := s.DB.Query(`
+		SELECT id, day_of_month, COALESCE(start_ym, ''), created_at
+		FROM recurring_rules
+		WHERE start_date = ''
+	`)
+	if err != nil {
+		return fmt.Errorf("query legacy recurring rules: %w", err)
+	}
+	type legacyRule struct {
+		id         string
+		dayOfMonth int
+		startYM    string
+		createdAt  string
+	}
+	var legacyRules []legacyRule
+	for rows.Next() {
+		var r legacyRule
+		if err := rows.Scan(&r.id, &r.dayOfMonth, &r.startYM, &r.createdAt); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan legacy recurring rule: %w", err)
+		}
+		legacyRules = append(legacyRules, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate legacy recurring rules: %w", err)
+	}
+	rows.Close()
+
+	fallbackYM := time.Now().UTC().Format("2006-01")
+	for _, r := range legacyRules {
+		ym := r.startYM
+		if len(ym) != 7 && len(r.createdAt) >= 7 {
+			ym = r.createdAt[:7]
+		}
+		startDate, ok := clampedDateForYM(ym, r.dayOfMonth)
+		if !ok {
+			startDate, _ = clampedDateForYM(fallbackYM, r.dayOfMonth)
+		}
+		if _, err := s.DB.Exec(`
+			UPDATE recurring_rules
+			SET start_date = ?,
+			    frequency = CASE WHEN frequency = '' THEN 'month' ELSE frequency END,
+			    interval_value = CASE WHEN interval_value < 1 THEN 1 ELSE interval_value END
+			WHERE id = ?
+		`, startDate, r.id); err != nil {
+			return fmt.Errorf("backfill recurring rule %s: %w", r.id, err)
+		}
+	}
+
+	// 2. Normalize legacy 7-char YYYY-MM recurring_occurrences rows into YYYY-MM-DD keys
+	occRows, err := s.DB.Query(`
+		SELECT o.id, o.rule_id, o.period_ym, r.day_of_month
+		FROM recurring_occurrences o
+		JOIN recurring_rules r ON r.id = o.rule_id
+		WHERE length(o.period_ym) = 7
+	`)
+	if err != nil {
+		return fmt.Errorf("query legacy recurring occurrences: %w", err)
+	}
+	type legacyOcc struct {
+		id         string
+		ruleID     string
+		periodYM   string
+		dayOfMonth int
+	}
+	var legacyOccs []legacyOcc
+	for occRows.Next() {
+		var o legacyOcc
+		if err := occRows.Scan(&o.id, &o.ruleID, &o.periodYM, &o.dayOfMonth); err != nil {
+			occRows.Close()
+			return fmt.Errorf("scan legacy recurring occurrence: %w", err)
+		}
+		legacyOccs = append(legacyOccs, o)
+	}
+	if err := occRows.Err(); err != nil {
+		occRows.Close()
+		return fmt.Errorf("iterate legacy recurring occurrences: %w", err)
+	}
+	occRows.Close()
+
+	for _, o := range legacyOccs {
+		dueKey, ok := clampedDateForYM(o.periodYM, o.dayOfMonth)
+		if !ok {
+			continue
+		}
+		var exists int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM recurring_occurrences WHERE rule_id = ? AND period_ym = ?`, o.ruleID, dueKey).Scan(&exists); err != nil {
+			return fmt.Errorf("check recurring occurrence conflict %s: %w", o.id, err)
+		}
+		if exists > 0 {
+			if _, err := s.DB.Exec(`DELETE FROM recurring_occurrences WHERE id = ?`, o.id); err != nil {
+				return fmt.Errorf("dedupe legacy recurring occurrence %s: %w", o.id, err)
+			}
+			continue
+		}
+		if _, err := s.DB.Exec(`UPDATE recurring_occurrences SET period_ym = ? WHERE id = ?`, dueKey, o.id); err != nil {
+			return fmt.Errorf("normalize recurring occurrence %s: %w", o.id, err)
 		}
 	}
 

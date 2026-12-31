@@ -65,7 +65,7 @@ export function HomePage() {
           },
           controller.signal,
         ),
-        viewScope === 'mine'
+        viewScope !== 'partner'
           ? api.listPendingRecurring(controller.signal)
           : Promise.resolve({ pending: [] }),
       ])

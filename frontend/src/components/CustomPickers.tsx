@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, X } from 'lucide-react'
 import type { Category } from '../types'
 import { CategoryIcon } from '../lib/icons'
 import { todayISO } from '../lib/format'
@@ -92,12 +92,20 @@ export function DatePickerSheet({
   onChange,
   onClose,
   title = '选择日期',
+  subtitle,
+  quickPills,
+  clearLabel,
+  onClear,
 }: {
   open: boolean
   value: string
   onChange: (iso: string) => void
   onClose: () => void
   title?: string
+  subtitle?: string
+  quickPills?: { label: string; iso: string }[]
+  clearLabel?: string
+  onClear?: () => void
 }) {
   const [viewYear, setViewYear] = useState(() => Number(value.slice(0, 4)) || new Date().getFullYear())
   const [viewMonth, setViewMonth] = useState(() => Number(value.slice(5, 7)) || new Date().getMonth() + 1)
@@ -109,12 +117,21 @@ export function DatePickerSheet({
     if (y && m) {
       setViewYear(y)
       setViewMonth(m)
+    } else {
+      const now = new Date()
+      setViewYear(now.getFullYear())
+      setViewMonth(now.getMonth() + 1)
     }
   }, [open, value])
 
   const today = todayISO()
   const yesterday = shiftDaysISO(-1)
   const dayBefore = shiftDaysISO(-2)
+  const resolvedQuickPills = quickPills ?? [
+    { label: '今天', iso: today },
+    { label: '昨天', iso: yesterday },
+    { label: '前天', iso: dayBefore },
+  ]
 
   const cells = useMemo(() => {
     const first = new Date(viewYear, viewMonth - 1, 1)
@@ -140,39 +157,47 @@ export function DatePickerSheet({
   }
 
   return (
-    <BottomPickerSheet open={open} title={title} onClose={onClose}>
+    <BottomPickerSheet open={open} title={title} subtitle={subtitle} onClose={onClose}>
       {/* Quick date pills */}
-      <div className="picker-quick-row">
-        {[
-          { label: '今天', iso: today },
-          { label: '昨天', iso: yesterday },
-          { label: '前天', iso: dayBefore },
-        ].map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            className={`picker-quick-pill ${value === item.iso ? 'active' : ''}`}
-            onClick={() => pick(item.iso)}
-          >
-            <span>{item.label}</span>
-            <span className="num" style={{ opacity: 0.72, fontSize: 11.5 }}>
-              {item.iso.slice(5)}
-            </span>
-          </button>
-        ))}
-      </div>
+      {resolvedQuickPills.length > 0 && (
+        <div className="picker-quick-row">
+          {resolvedQuickPills.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className={`picker-quick-pill ${value === item.iso ? 'active' : ''}`}
+              onClick={() => pick(item.iso)}
+            >
+              <span>{item.label}</span>
+              <span className="num" style={{ opacity: 0.72, fontSize: 11.5 }}>
+                {item.iso.slice(5)}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
 
-      {/* Month header */}
+      {/* Month & year header */}
       <div className="picker-month-bar">
-        <button type="button" className="btn-ghost" onClick={() => stepMonth(-1)} aria-label="上个月">
-          <ChevronLeft size={18} />
-        </button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+          <button type="button" className="btn-ghost" onClick={() => stepMonth(-12)} aria-label="上一年">
+            <ChevronsLeft size={16} />
+          </button>
+          <button type="button" className="btn-ghost" onClick={() => stepMonth(-1)} aria-label="上个月">
+            <ChevronLeft size={18} />
+          </button>
+        </div>
         <strong className="num" style={{ fontSize: 15 }}>
           {viewYear} 年 {viewMonth} 月
         </strong>
-        <button type="button" className="btn-ghost" onClick={() => stepMonth(1)} aria-label="下个月">
-          <ChevronRight size={18} />
-        </button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+          <button type="button" className="btn-ghost" onClick={() => stepMonth(1)} aria-label="下个月">
+            <ChevronRight size={18} />
+          </button>
+          <button type="button" className="btn-ghost" onClick={() => stepMonth(12)} aria-label="下一年">
+            <ChevronsRight size={16} />
+          </button>
+        </div>
       </div>
 
       {/* Weekdays */}
@@ -201,6 +226,21 @@ export function DatePickerSheet({
           )
         })}
       </div>
+
+      {onClear && (
+        <div style={{ marginTop: 12, display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => {
+              onClear()
+              onClose()
+            }}
+          >
+            {clearLabel || '清除日期'}
+          </button>
+        </div>
+      )}
     </BottomPickerSheet>
   )
 }

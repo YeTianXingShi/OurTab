@@ -76,17 +76,27 @@ type RecurringRule struct {
 	CategoryName  string `json:"categoryName,omitempty"`
 	CategoryIcon  string `json:"categoryIcon,omitempty"`
 	CategoryColor string `json:"categoryColor,omitempty"`
-	Scope         string `json:"scope"` // "personal" | "shared"
-	DayOfMonth    int    `json:"dayOfMonth"`
+	Scope         string `json:"scope"`       // "personal" | "shared"
+	Frequency     string `json:"frequency"`   // "day" | "week" | "month" | "year"
+	Interval      int    `json:"interval"`    // >= 1
+	StartDate     string `json:"startDate"`   // YYYY-MM-DD
+	EndDate       string `json:"endDate"`     // "" or YYYY-MM-DD
+	AdvanceDays   int    `json:"advanceDays"` // 0..30
+	DayOfMonth    int    `json:"dayOfMonth"`  // anchor day of month (1..31)
 	Note          string `json:"note"`
 	Active        bool   `json:"active"`
+	NextDueDate   string `json:"nextDueDate,omitempty"` // YYYY-MM-DD, empty if ended
+	Ended         bool   `json:"ended"`
 	CreatedAt     string `json:"createdAt"`
 }
 
 type PendingRecurringItem struct {
 	Rule          RecurringRule `json:"rule"`
-	PeriodYM      string        `json:"periodYm"`
-	EffectiveDate string        `json:"effectiveDate"`
+	PeriodYM      string        `json:"periodYm"`      // YYYY-MM (backward-compatible month prefix)
+	DueDate       string        `json:"dueDate"`       // YYYY-MM-DD (unique occurrence key)
+	EffectiveDate string        `json:"effectiveDate"` // YYYY-MM-DD (alias of DueDate)
+	Status        string        `json:"status"`        // "upcoming" | "due" | "overdue"
+	DaysUntilDue  int           `json:"daysUntilDue"`  // >0 upcoming, 0 due today, <0 overdue
 }
 
 type CategoryBreakdown struct {

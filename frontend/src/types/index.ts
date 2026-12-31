@@ -78,6 +78,9 @@ export interface BudgetSummary {
   categoryBudgets: CategoryBudgetItem[]
 }
 
+export type RecurringFrequency = 'day' | 'week' | 'month' | 'year'
+export type PendingRecurringStatus = 'upcoming' | 'due' | 'overdue'
+
 export interface RecurringRule {
   id: string
   userId: string
@@ -89,16 +92,26 @@ export interface RecurringRule {
   categoryIcon?: string
   categoryColor?: string
   scope: TxScope
+  frequency: RecurringFrequency
+  interval: number
+  startDate: string
+  endDate: string
+  advanceDays: number
   dayOfMonth: number
   note: string
   active: boolean
+  nextDueDate?: string
+  ended: boolean
   createdAt: string
 }
 
 export interface PendingRecurringItem {
   rule: RecurringRule
   periodYm: string
+  dueDate: string
   effectiveDate: string
+  status: PendingRecurringStatus
+  daysUntilDue: number
 }
 
 export interface CategoryBreakdown {
