@@ -197,3 +197,41 @@ func TestUpdaterCheckAndHotApplyWithSHA256(t *testing.T) {
 		t.Fatal("expected onRestart callback to be invoked")
 	}
 }
+
+func TestUpdaterDevCommitFallback(t *testing.T) {
+	origVer, origCommit := version.Version, version.Commit
+	defer func() {
+		version.Version = origVer
+		version.Commit = origCommit
+	}()
+	version.Version = "dev-287ffb3"
+	version.Commit = "287ffb3"
+
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/YeTianXingShi/OurTab/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.0",
+				"name":     "OurTab v1.0.0",
+				"assets":   []map[string]any{},
+			})
+		case "/repos/YeTianXingShi/OurTab/commits/v1.0.0":
+			_, _ = w.Write([]byte("287ffb3999999999999999999999999999999999\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockGH.Close()
+
+	mgr := updater.New("YeTianXingShi/OurTab", filepath.Join(t.TempDir(), "bin"), nil, nil)
+	mgr.SetAPIBaseURLForTest(mockGH.URL)
+
+	st, err := mgr.Check(t.Context(), true)
+	if err != nil {
+		t.Fatalf("check failed: %v", err)
+	}
+	if st.UpdateAvailable {
+		t.Fatalf("expected UpdateAvailable=false when dev commit matches release commit, got %+v", st)
+	}
+}
+

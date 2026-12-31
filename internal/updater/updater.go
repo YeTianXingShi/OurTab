@@ -191,6 +191,24 @@ func (m *Manager) Check(ctx context.Context, force bool) (*Status, error) {
 	}
 
 	updateAvail := !rel.Draft && !rel.Prerelease && version.IsNewer(rel.TagName, version.Version)
+	var extraMsg string
+
+	// Fallback for non-semver dev builds: if the running commit matches the release tag's commit SHA,
+	// do not falsely prompt to update to the exact same code.
+	if updateAvail {
+		if _, _, _, hasSemver := version.ParseSemver(version.Version); !hasSemver {
+			curCommit := strings.ToLower(strings.TrimSpace(version.Commit))
+			if len(curCommit) >= 7 && curCommit != "none" && curCommit != "unknown" {
+				if tagSHA, err := m.fetchTagCommitSHA(checkCtx, rel.TagName); err == nil && tagSHA != "" {
+					if strings.HasPrefix(strings.ToLower(tagSHA), curCommit) || strings.HasPrefix(curCommit, strings.ToLower(tagSHA)) {
+						updateAvail = false
+						extraMsg = fmt.Sprintf("当前运行版本已与 %s 提交一致", rel.TagName)
+					}
+				}
+			}
+		}
+	}
+
 	canApply := updateAvail && binURL != "" && sumURL != ""
 
 	st := m.baseStatus()
@@ -202,7 +220,9 @@ func (m *Manager) Check(ctx context.Context, force bool) (*Status, error) {
 	st.CheckedAt = nowStr
 	st.UpdateAvailable = updateAvail
 	st.CanApply = canApply
-	if updateAvail && !canApply {
+	if extraMsg != "" {
+		st.Message = extraMsg
+	} else if updateAvail && !canApply {
 		st.Message = fmt.Sprintf("检测到新版本 %s，但该 Release 尚未包含 %s 构建产物或校验文件", rel.TagName, assetName)
 	}
 
@@ -427,6 +447,32 @@ func (m *Manager) downloadAndHash(ctx context.Context, url, dstPath string) (str
 		return "", err
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func (m *Manager) fetchTagCommitSHA(ctx context.Context, tagName string) (string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	url := fmt.Sprintf("%s/repos/%s/commits/%s", m.apiBaseURL, m.repo, tagName)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github.sha")
+	req.Header.Set("User-Agent", "OurTab/"+version.Version)
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(body)), nil
 }
 
 func copyFile(src, dst string) error {
