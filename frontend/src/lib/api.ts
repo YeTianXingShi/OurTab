@@ -1,0 +1,230 @@
+import type {
+  AuthStatus,
+  BudgetSummary,
+  CalendarDaySummary,
+  Category,
+  PendingRecurringItem,
+  RecurringRule,
+  StatsResponse,
+  Transaction,
+  TxScope,
+  TxType,
+  User,
+  ViewScope,
+} from '../types'
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+export class NetworkOfflineError extends Error {
+  constructor() {
+    super('当前处于离线状态')
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(path, {
+      credentials: 'same-origin',
+      headers: {
+        ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(init?.headers || {}),
+      },
+      ...init,
+    })
+  } catch {
+    throw new NetworkOfflineError()
+  }
+
+  const text = await res.text()
+  let data: Record<string, unknown> = {}
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      // ignore non-json
+    }
+  }
+  if (!res.ok) {
+    const msg = typeof data.error === 'string' ? data.error : `请求失败 (${res.status})`
+    throw new ApiError(msg, res.status)
+  }
+  return data as T
+}
+
+export const api = {
+  // Auth
+  authStatus: () => request<AuthStatus>('/api/auth/status'),
+  setup: (body: { username: string; displayName: string; password: string; avatar: string }) =>
+    request<{ user: User; inviteCode: string }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  join: (body: { inviteCode: string; username: string; displayName: string; password: string; avatar: string }) =>
+    request<{ user: User }>('/api/auth/join', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  login: (body: { username: string; password: string }) =>
+    request<{ user: User }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  me: () => request<{ user: User; partner: User | null; inviteCode: string }>('/api/me'),
+  updateProfile: (body: {
+    displayName?: string
+    avatar?: string
+    cycleStartDay?: number
+    oldPassword?: string
+    newPassword?: string
+  }) => request<{ user: User }>('/api/me', { method: 'PUT', body: JSON.stringify(body) }),
+  regenerateInvite: () => request<{ inviteCode: string }>('/api/invite/regenerate', { method: 'POST' }),
+
+  // Categories
+  listCategories: () => request<{ categories: Category[] }>('/api/categories'),
+  createCategory: (body: { name: string; icon: string; color: string }) =>
+    request<{ category: Category }>('/api/categories', { method: 'POST', body: JSON.stringify(body) }),
+  updateCategory: (id: string, body: { name: string; icon: string; color: string }) =>
+    request<{ category: Category }>(`/api/categories/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteCategory: (id: string) =>
+    request<{ deleted?: boolean; archived?: boolean }>(`/api/categories/${id}`, { method: 'DELETE' }),
+  reorderCategories: (ids: string[]) =>
+    request<{ ok: boolean }>('/api/categories/reorder', { method: 'PUT', body: JSON.stringify({ ids }) }),
+
+  // Transactions
+  listTransactions: (params: {
+    view: ViewScope
+    startDate?: string
+    endDate?: string
+    type?: TxType | ''
+    scope?: TxScope | ''
+    categoryId?: string
+    q?: string
+    limit?: number
+  }) => {
+    const sp = new URLSearchParams()
+    sp.set('view', params.view)
+    if (params.startDate) sp.set('startDate', params.startDate)
+    if (params.endDate) sp.set('endDate', params.endDate)
+    if (params.type) sp.set('type', params.type)
+    if (params.scope) sp.set('scope', params.scope)
+    if (params.categoryId) sp.set('categoryId', params.categoryId)
+    if (params.q) sp.set('q', params.q)
+    if (params.limit) sp.set('limit', String(params.limit))
+    return request<{ transactions: Transaction[] }>(`/api/transactions?${sp.toString()}`)
+  },
+  createTransaction: (body: {
+    clientId?: string
+    type: TxType
+    amountCents: number
+    categoryId: string
+    scope: TxScope
+    occurredOn: string
+    note: string
+    imagePath: string
+  }) =>
+    request<{ transaction: Transaction; deduplicated?: boolean }>('/api/transactions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateTransaction: (
+    id: string,
+    body: {
+      type: TxType
+      amountCents: number
+      categoryId: string
+      scope: TxScope
+      occurredOn: string
+      note: string
+      imagePath: string
+    },
+  ) =>
+    request<{ transaction: Transaction }>(`/api/transactions/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteTransaction: (id: string) =>
+    request<{ deleted: boolean }>(`/api/transactions/${id}`, { method: 'DELETE' }),
+  uploadImage: async (blob: Blob) => {
+    const fd = new FormData()
+    fd.append('file', blob, 'photo.jpg')
+    return request<{ filename: string; url: string }>('/api/uploads', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+
+  // Budgets
+  getBudgetSummary: (view: ViewScope, date?: string) => {
+    const sp = new URLSearchParams({ view })
+    if (date) sp.set('date', date)
+    return request<BudgetSummary>(`/api/budgets/summary?${sp.toString()}`)
+  },
+  saveBudgets: (body: {
+    totalBudgetCents: number
+    cycleStartDay: number
+    categoryBudgets: { categoryId: string; budgetCents: number }[]
+  }) => request<BudgetSummary>('/api/budgets', { method: 'PUT', body: JSON.stringify(body) }),
+
+  // Recurring
+  listRecurring: () => request<{ rules: RecurringRule[] }>('/api/recurring'),
+  createRecurring: (body: {
+    title: string
+    type: TxType
+    amountCents: number
+    categoryId: string
+    scope: TxScope
+    dayOfMonth: number
+    note: string
+    active?: boolean
+  }) => request<{ id: string }>('/api/recurring', { method: 'POST', body: JSON.stringify(body) }),
+  updateRecurring: (
+    id: string,
+    body: {
+      title: string
+      type: TxType
+      amountCents: number
+      categoryId: string
+      scope: TxScope
+      dayOfMonth: number
+      note: string
+      active: boolean
+    },
+  ) => request<{ ok: boolean }>(`/api/recurring/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteRecurring: (id: string) =>
+    request<{ deleted: boolean }>(`/api/recurring/${id}`, { method: 'DELETE' }),
+  listPendingRecurring: () => request<{ pending: PendingRecurringItem[] }>('/api/recurring/pending'),
+  confirmRecurring: (
+    id: string,
+    body: { periodYm: string; amountCents?: number; occurredOn?: string; note?: string; scope?: TxScope },
+  ) =>
+    request<{ transaction: Transaction }>(`/api/recurring/${id}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  skipRecurring: (id: string, periodYm: string) =>
+    request<{ skipped: boolean }>(`/api/recurring/${id}/skip`, {
+      method: 'POST',
+      body: JSON.stringify({ periodYm }),
+    }),
+
+  // Stats & Calendar
+  getStats: (params: { view: ViewScope; period: 'month' | 'year'; date?: string }) => {
+    const sp = new URLSearchParams({ view: params.view, period: params.period })
+    if (params.date) sp.set('date', params.date)
+    return request<StatsResponse>(`/api/stats?${sp.toString()}`)
+  },
+  getCalendar: (view: ViewScope, month: string) => {
+    const sp = new URLSearchParams({ view, month })
+    return request<{ month: string; viewScope: ViewScope; days: CalendarDaySummary[] }>(
+      `/api/calendar?${sp.toString()}`,
+    )
+  },
+}

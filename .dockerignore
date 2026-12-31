@@ -1,0 +1,10 @@
+.git
+.github
+data
+frontend/node_modules
+internal/web/dist/*
+!internal/web/dist/index.html
+*.db
+*.db-wal
+*.db-shm
+.env

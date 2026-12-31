@@ -1,0 +1,279 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { api, NetworkOfflineError } from '../lib/api'
+import {
+  enqueueOfflineTransaction,
+  listOfflineTransactions,
+  type QueuedTransaction,
+  removeOfflineTransaction,
+} from '../lib/offlineQueue'
+import type { Category, NavTab, Transaction, ViewScope } from '../types'
+import { useAuth } from './AuthContext'
+
+export type ThemeMode = 'system' | 'light' | 'dark'
+
+interface ToastMessage {
+  id: number
+  text: string
+  kind: 'info' | 'error'
+}
+
+interface AppContextValue {
+  tab: NavTab
+  setTab: (t: NavTab) => void
+  viewScope: ViewScope
+  setViewScope: (v: ViewScope) => void
+  categories: Category[]
+  refreshCategories: () => Promise<void>
+  theme: ThemeMode
+  setTheme: (t: ThemeMode) => void
+  isOnline: boolean
+  pendingOffline: QueuedTransaction[]
+  syncingOffline: boolean
+  syncOfflineQueue: () => Promise<void>
+  queueOfflineTx: (tx: QueuedTransaction) => Promise<void>
+  dataVersion: number
+  bumpDataVersion: () => void
+  toast: (text: string, kind?: 'info' | 'error') => void
+  openCreateSheet: (defaultDate?: string) => void
+  openEditSheet: (tx: Transaction) => void
+  sheetOpen: boolean
+  sheetDefaultDate: string | undefined
+  editingTx: Transaction | null
+  closeSheet: () => void
+  lightboxUrl: string | null
+  setLightboxUrl: (url: string | null) => void
+}
+
+const AppContext = createContext<AppContextValue | null>(null)
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const { user, partner } = useAuth()
+  const [tab, setTabState] = useState<NavTab>('home')
+  const setTab = useCallback((next: NavTab) => {
+    setTabState(next)
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+  }, [])
+  const [viewScope, setViewScope] = useState<ViewScope>('mine')
+  const [categories, setCategories] = useState<Category[]>([])
+  const [theme, setThemeState] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('ourtab_theme') as ThemeMode | null
+    return saved === 'light' || saved === 'dark' ? saved : 'system'
+  })
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
+  const [pendingOffline, setPendingOffline] = useState<QueuedTransaction[]>([])
+  const [syncingOffline, setSyncingOffline] = useState(false)
+  const [dataVersion, setDataVersion] = useState(0)
+  const [toasts, setToasts] = useState<ToastMessage[]>([])
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetDefaultDate, setSheetDefaultDate] = useState<string | undefined>(undefined)
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null)
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
+  const toastIdRef = useRef(1)
+  const syncingRef = useRef(false)
+
+  const toast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
+    const id = toastIdRef.current++
+    setToasts((prev) => [...prev, { id, text, kind }])
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id))
+    }, 2800)
+  }, [])
+
+  const bumpDataVersion = useCallback(() => {
+    setDataVersion((v) => v + 1)
+  }, [])
+
+  const setTheme = useCallback((t: ThemeMode) => {
+    setThemeState(t)
+    localStorage.setItem('ourtab_theme', t)
+  }, [])
+
+  useEffect(() => {
+    const root = document.documentElement
+    if (theme === 'system') {
+      root.removeAttribute('data-theme')
+    } else {
+      root.setAttribute('data-theme', theme)
+    }
+  }, [theme])
+
+  // If partner hasn't joined yet, prevent stuck partner scope
+  useEffect(() => {
+    if (!partner && viewScope === 'partner') {
+      setViewScope('mine')
+    }
+  }, [partner, viewScope])
+
+  const refreshCategories = useCallback(async () => {
+    if (!user) return
+    try {
+      const res = await api.listCategories()
+      setCategories(res.categories)
+      localStorage.setItem('ourtab_categories_cache', JSON.stringify(res.categories))
+    } catch {
+      const cached = localStorage.getItem('ourtab_categories_cache')
+      if (cached) {
+        try {
+          setCategories(JSON.parse(cached))
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [user])
+
+  useEffect(() => {
+    refreshCategories()
+  }, [refreshCategories])
+
+  const reloadOfflineQueue = useCallback(async () => {
+    try {
+      const list = await listOfflineTransactions()
+      setPendingOffline(list)
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const syncOfflineQueue = useCallback(async () => {
+    if (!user || syncingRef.current) return
+    const items = await listOfflineTransactions()
+    if (items.length === 0) {
+      setPendingOffline([])
+      return
+    }
+    syncingRef.current = true
+    setSyncingOffline(true)
+    let syncedCount = 0
+    try {
+      for (const item of items) {
+        if (item.userId !== user.id) continue
+        try {
+          let imagePath = ''
+          if (item.imageBlob) {
+            const up = await api.uploadImage(item.imageBlob)
+            imagePath = up.filename
+          }
+          await api.createTransaction({
+            clientId: item.clientId,
+            type: item.type,
+            amountCents: item.amountCents,
+            categoryId: item.categoryId,
+            scope: item.scope,
+            occurredOn: item.occurredOn,
+            note: item.note,
+            imagePath,
+          })
+          await removeOfflineTransaction(item.clientId)
+          syncedCount++
+        } catch (err) {
+          if (err instanceof NetworkOfflineError) {
+            break
+          }
+        }
+      }
+    } finally {
+      syncingRef.current = false
+      setSyncingOffline(false)
+      await reloadOfflineQueue()
+      if (syncedCount > 0) {
+        bumpDataVersion()
+        toast(`已自动同步 ${syncedCount} 笔离线账单`)
+      }
+    }
+  }, [user, reloadOfflineQueue, bumpDataVersion, toast])
+
+  const queueOfflineTx = useCallback(
+    async (tx: QueuedTransaction) => {
+      await enqueueOfflineTransaction(tx)
+      await reloadOfflineQueue()
+      bumpDataVersion()
+    },
+    [reloadOfflineQueue, bumpDataVersion],
+  )
+
+  useEffect(() => {
+    reloadOfflineQueue()
+    const onOnline = () => {
+      setIsOnline(true)
+      syncOfflineQueue()
+    }
+    const onOffline = () => setIsOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [reloadOfflineQueue, syncOfflineQueue])
+
+  useEffect(() => {
+    if (user && isOnline) {
+      syncOfflineQueue()
+    }
+  }, [user, isOnline, syncOfflineQueue])
+
+  const openCreateSheet = useCallback((defaultDate?: string) => {
+    setEditingTx(null)
+    setSheetDefaultDate(defaultDate)
+    setSheetOpen(true)
+  }, [])
+
+  const openEditSheet = useCallback((tx: Transaction) => {
+    setEditingTx(tx)
+    setSheetDefaultDate(undefined)
+    setSheetOpen(true)
+  }, [])
+
+  const closeSheet = useCallback(() => {
+    setSheetOpen(false)
+    setEditingTx(null)
+    setSheetDefaultDate(undefined)
+  }, [])
+
+  return (
+    <AppContext.Provider
+      value={{
+        tab,
+        setTab,
+        viewScope,
+        setViewScope,
+        categories,
+        refreshCategories,
+        theme,
+        setTheme,
+        isOnline,
+        pendingOffline,
+        syncingOffline,
+        syncOfflineQueue,
+        queueOfflineTx,
+        dataVersion,
+        bumpDataVersion,
+        toast,
+        openCreateSheet,
+        openEditSheet,
+        sheetOpen,
+        sheetDefaultDate,
+        editingTx,
+        closeSheet,
+        lightboxUrl,
+        setLightboxUrl,
+      }}
+    >
+      {children}
+      <div className="toast-stack" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast-item ${t.kind === 'error' ? 'error' : ''}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </AppContext.Provider>
+  )
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext)
+  if (!ctx) throw new Error('useApp must be used inside AppProvider')
+  return ctx
+}

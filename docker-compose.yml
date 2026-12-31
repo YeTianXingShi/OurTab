@@ -1,0 +1,18 @@
+services:
+  ourtab:
+    image: ghcr.io/yetianxingshi/ourtab:latest
+    container_name: ourtab
+    restart: unless-stopped
+    ports:
+      - "${OURTAB_PORT:-8080}:8080"
+    environment:
+      - PORT=8080
+      - DATA_DIR=/data
+      - TZ=${TZ:-Asia/Shanghai}
+      # 留空会自动生成并持久化到 SQLite，无需手动配置
+      - JWT_SECRET=${JWT_SECRET:-}
+      # auto: 自动识别反向代理 HTTPS；纯内网 HTTP 访问也能正常工作
+      - COOKIE_SECURE=${COOKIE_SECURE:-auto}
+    volumes:
+      # 同时保存 SQLite 数据库 (ourtab.db) 和账单照片 (uploads/)
+      - ./data:/data

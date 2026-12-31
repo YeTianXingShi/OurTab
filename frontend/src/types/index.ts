@@ -1,0 +1,140 @@
+export type ViewScope = 'mine' | 'partner' | 'both'
+export type TxType = 'expense' | 'income'
+export type TxScope = 'personal' | 'shared'
+export type NavTab = 'home' | 'calendar' | 'stats' | 'budget' | 'settings'
+
+export interface User {
+  id: string
+  username: string
+  displayName: string
+  avatar: string
+  cycleStartDay: number
+  createdAt: string
+}
+
+export interface AuthStatus {
+  userCount: number
+  initialized: boolean
+  registrationOpen: boolean
+}
+
+export interface Category {
+  id: string
+  name: string
+  type: TxType
+  icon: string
+  color: string
+  sortOrder: number
+  isSystem: boolean
+  isArchived: boolean
+}
+
+export interface Transaction {
+  id: string
+  clientId?: string
+  userId: string
+  userName?: string
+  userAvatar?: string
+  type: TxType
+  amountCents: number
+  categoryId: string
+  categoryName?: string
+  categoryIcon?: string
+  categoryColor?: string
+  scope: TxScope
+  occurredOn: string // YYYY-MM-DD
+  note: string
+  imagePath: string
+  recurringRuleId?: string | null
+  createdAt: string
+  updatedAt: string
+  // Client-only optimistic flag for offline queue items
+  pendingSync?: boolean
+  localImageUrl?: string
+}
+
+export interface CategoryBudgetItem {
+  categoryId: string
+  categoryName: string
+  categoryIcon: string
+  categoryColor: string
+  budgetCents: number
+  spentCents: number
+  remainCents: number
+}
+
+export interface BudgetSummary {
+  viewScope: ViewScope
+  cycleStart: string
+  cycleEnd: string
+  cycleStartDay: number
+  daysTotal: number
+  daysLeft: number
+  totalBudgetCents: number
+  totalSpentCents: number
+  totalIncomeCents: number
+  remainingCents: number
+  dailyAvailableCents: number
+  categoryBudgets: CategoryBudgetItem[]
+}
+
+export interface RecurringRule {
+  id: string
+  userId: string
+  title: string
+  type: TxType
+  amountCents: number
+  categoryId: string
+  categoryName?: string
+  categoryIcon?: string
+  categoryColor?: string
+  scope: TxScope
+  dayOfMonth: number
+  note: string
+  active: boolean
+  createdAt: string
+}
+
+export interface PendingRecurringItem {
+  rule: RecurringRule
+  periodYm: string
+  effectiveDate: string
+}
+
+export interface CategoryBreakdown {
+  categoryId: string
+  categoryName: string
+  categoryIcon: string
+  categoryColor: string
+  amountCents: number
+  count: number
+  percent: number
+}
+
+export interface TrendPoint {
+  label: string
+  expenseCents: number
+  incomeCents: number
+}
+
+export interface StatsResponse {
+  period: 'month' | 'year'
+  dateRef: string
+  viewScope: ViewScope
+  startDate: string
+  endDate: string
+  totalExpense: number
+  totalIncome: number
+  netSavings: number
+  savingsRate: number
+  expenseBreakdown: CategoryBreakdown[]
+  incomeBreakdown: CategoryBreakdown[]
+  trends: TrendPoint[]
+}
+
+export interface CalendarDaySummary {
+  date: string
+  expenseCents: number
+  incomeCents: number
+  count: number
+}
