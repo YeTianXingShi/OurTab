@@ -18,26 +18,52 @@ import (
 	"github.com/YeTianXingShi/OurTab/internal/version"
 )
 
-// Simple in-memory sliding-window rate limiter to protect public ops endpoints against brute force.
+// Simple in-memory sliding-window rate limiter to protect public auth and ops endpoints against brute force.
 type ipRateLimiter struct {
-	mu       sync.Mutex
-	attempts map[string][]time.Time
-	limit    int
-	window   time.Duration
+	mu          sync.Mutex
+	attempts    map[string][]time.Time
+	limit       int
+	window      time.Duration
+	lastSweep   time.Time
+	maxKeysSoft int
 }
 
 func newIPRateLimiter(limit int, window time.Duration) *ipRateLimiter {
 	return &ipRateLimiter{
-		attempts: make(map[string][]time.Time),
-		limit:    limit,
-		window:   window,
+		attempts:    make(map[string][]time.Time),
+		limit:       limit,
+		window:      window,
+		lastSweep:   time.Now(),
+		maxKeysSoft: 1024,
 	}
+}
+
+func (rl *ipRateLimiter) sweepLocked(now time.Time) {
+	if now.Sub(rl.lastSweep) < rl.window && len(rl.attempts) < rl.maxKeysSoft {
+		return
+	}
+	cutoff := now.Add(-rl.window)
+	for key, list := range rl.attempts {
+		kept := list[:0]
+		for _, ts := range list {
+			if ts.After(cutoff) {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(rl.attempts, key)
+		} else {
+			rl.attempts[key] = kept
+		}
+	}
+	rl.lastSweep = now
 }
 
 func (rl *ipRateLimiter) isBlocked(ip string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	now := time.Now()
+	rl.sweepLocked(now)
 	cutoff := now.Add(-rl.window)
 	list := rl.attempts[ip]
 	kept := list[:0]
@@ -58,6 +84,7 @@ func (rl *ipRateLimiter) record(ip string) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	now := time.Now()
+	rl.sweepLocked(now)
 	cutoff := now.Add(-rl.window)
 	list := rl.attempts[ip]
 	kept := list[:0]
@@ -77,7 +104,7 @@ func (s *Server) authenticateOpsToken(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if s.opsAuthLimiter != nil && s.opsAuthLimiter.isBlocked(ip) {
 		writeError(w, http.StatusTooManyRequests, "鉴权失败次数过多，请稍后再试")
 		return false
@@ -284,10 +311,11 @@ type clientErrorRequest struct {
 
 func truncateStr(s string, max int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return string(runes[:max]) + "..."
 }
 
 // HandleReportClientError ingests authenticated frontend JS & PWA sync errors into the structured log stream.

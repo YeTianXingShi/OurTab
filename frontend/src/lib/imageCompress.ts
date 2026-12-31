@@ -21,12 +21,19 @@ export async function compressImage(file: File, maxDim = 1400, quality = 0.82): 
       canvas.height = height
       const ctx = canvas.getContext('2d')
       if (!ctx) {
+        canvas.width = 0
+        canvas.height = 0
         resolve(file)
         return
       }
+      // Fill white background so transparent PNGs do not render black when encoded as JPEG
+      ctx.fillStyle = '#FFFFFF'
+      ctx.fillRect(0, 0, width, height)
       ctx.drawImage(img, 0, 0, width, height)
       canvas.toBlob(
         (blob) => {
+          canvas.width = 0
+          canvas.height = 0
           if (blob) resolve(blob)
           else resolve(file)
         },

@@ -51,7 +51,12 @@ export default defineConfig({
         runtimeCaching: [
           {
             urlPattern: ({ url, request }) =>
-              request.method === 'GET' && url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/uploads/'),
+              request.method === 'GET' &&
+              url.pathname.startsWith('/api/') &&
+              !url.pathname.startsWith('/api/uploads/') &&
+              url.pathname !== '/api/health' &&
+              !url.pathname.startsWith('/api/auth/') &&
+              !url.pathname.startsWith('/api/system/'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'ourtab-api-cache',

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { api } from '../lib/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertCircle, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
+import { api, isAbortError } from '../lib/api'
 import type { StatsResponse } from '../types'
 import { useApp } from '../context/AppContext'
 import { currentMonthISO, formatMoney } from '../lib/format'
@@ -14,23 +14,35 @@ export function StatsPage() {
   const [yearRef, setYearRef] = useState(String(new Date().getFullYear()))
   const [stats, setStats] = useState<StatsResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
 
   const dateRef = period === 'month' ? monthRef : yearRef
 
   const loadStats = useCallback(async () => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setLoading(true)
+    setLoadError('')
     try {
-      const res = await api.getStats({ view: viewScope, period, date: dateRef })
-      setStats(res)
-    } catch {
-      // keep cached
+      const res = await api.getStats({ view: viewScope, period, date: dateRef }, controller.signal)
+      if (!controller.signal.aborted) {
+        setStats(res)
+      }
+    } catch (err) {
+      if (isAbortError(err)) return
+      setLoadError(err instanceof Error ? err.message : '加载统计数据失败')
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) {
+        setLoading(false)
+      }
     }
   }, [viewScope, period, dateRef])
 
   useEffect(() => {
-    loadStats()
+    void loadStats()
+    return () => abortRef.current?.abort()
   }, [loadStats, dataVersion])
 
   const shiftPeriod = (delta: number) => {
@@ -50,6 +62,30 @@ export function StatsPage() {
 
   return (
     <>
+      {loadError && (
+        <div
+          className="card card-compact"
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: 'var(--danger-soft)',
+            color: 'var(--danger)',
+            borderColor: 'transparent',
+            fontSize: 13,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <AlertCircle size={15} /> {loadError}
+          </span>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => void loadStats()}>
+            <RefreshCw size={13} /> 重试
+          </button>
+        </div>
+      )}
+
       {/* Period Switcher */}
       <section className="card card-compact" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div className="segmented">

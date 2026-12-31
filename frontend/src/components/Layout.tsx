@@ -1,16 +1,19 @@
 import React from 'react'
 import {
+  AlertTriangle,
   CalendarDays,
   PieChart,
   Plus,
   ReceiptText,
   RefreshCw,
   Settings,
+  Trash2,
   Wallet,
   WifiOff,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
+import { formatMoney } from '../lib/format'
 import type { NavTab, ViewScope } from '../types'
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
@@ -33,8 +36,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
     pendingOffline,
     syncingOffline,
     syncOfflineQueue,
+    retryOfflineItem,
+    discardOfflineItem,
+    categories,
     updateStatus,
   } = useApp()
+
+  const userOffline = user ? pendingOffline.filter((item) => item.userId === user.id) : []
+  const failedOffline = userOffline.filter((item) => item.failedPermanent)
+  const catNameById = React.useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories])
 
   const hasUpdate = Boolean(updateStatus?.updateAvailable)
 
@@ -163,24 +173,83 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="page-content">
-          {(!isOnline || pendingOffline.length > 0) && (
-            <div className="offline-banner">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {!isOnline ? <WifiOff size={16} /> : <RefreshCw size={16} />}
-                <span>
-                  {!isOnline
-                    ? `当前离线，可继续记账（待同步 ${pendingOffline.length} 笔）`
-                    : `有 ${pendingOffline.length} 笔离线账单待同步`}
-                </span>
+          {(!isOnline || userOffline.length > 0) && (
+            <div className="offline-banner" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {!isOnline ? (
+                    <WifiOff size={16} />
+                  ) : failedOffline.length > 0 ? (
+                    <AlertTriangle size={16} />
+                  ) : (
+                    <RefreshCw size={16} />
+                  )}
+                  <span>
+                    {!isOnline
+                      ? `当前离线，可继续记账（待同步 ${userOffline.length} 笔）`
+                      : failedOffline.length > 0
+                        ? `有 ${failedOffline.length} 笔离线账单同步失败（共 ${userOffline.length} 笔待同步）`
+                        : `有 ${userOffline.length} 笔离线账单待同步`}
+                  </span>
+                </div>
+                {isOnline && userOffline.length > 0 && (
+                  <button
+                    className="btn btn-sm btn-secondary"
+                    disabled={syncingOffline}
+                    onClick={() => void syncOfflineQueue(true)}
+                  >
+                    {syncingOffline ? '同步中...' : '立即同步'}
+                  </button>
+                )}
               </div>
-              {isOnline && pendingOffline.length > 0 && (
-                <button
-                  className="btn btn-sm btn-secondary"
-                  disabled={syncingOffline}
-                  onClick={() => syncOfflineQueue()}
-                >
-                  {syncingOffline ? '同步中...' : '立即同步'}
-                </button>
+
+              {failedOffline.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {failedOffline.map((item) => (
+                    <div
+                      key={item.clientId}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        padding: '8px 10px',
+                        borderRadius: 10,
+                        background: 'var(--surface)',
+                        color: 'var(--text)',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 600 }}>
+                          {catNameById.get(item.categoryId) || '账单'} · {formatMoney(item.amountCents)} ({item.occurredOn})
+                        </div>
+                        <div style={{ color: 'var(--danger)', fontSize: 12 }}>
+                          失败原因：{item.lastError || '服务端拒绝保存'}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          disabled={syncingOffline || !isOnline}
+                          onClick={() => void retryOfflineItem(item.clientId)}
+                        >
+                          <RefreshCw size={12} /> 重试
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          disabled={syncingOffline}
+                          onClick={() => void discardOfflineItem(item.clientId)}
+                        >
+                          <Trash2 size={12} style={{ color: 'var(--danger)' }} /> 放弃
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}

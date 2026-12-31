@@ -40,8 +40,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run Go tests
-        run: go test -count=1 -v ./...
+      - name: Run Go vet and race tests
+        run: |
+          go vet ./...
+          go test -race -count=1 -v ./...
 
   docker:
     needs: test

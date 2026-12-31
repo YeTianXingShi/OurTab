@@ -12,17 +12,21 @@ var (
 	BuildTime = "unknown"
 )
 
-// ParseSemver extracts major, minor, patch integers from strings like "v1.2.3" or "1.2.3-rc1".
-func ParseSemver(v string) (major, minor, patch int, ok bool) {
+// parseSemverFull extracts major, minor, patch, and optional pre-release tag (ignoring +build metadata).
+func parseSemverFull(v string) (major, minor, patch int, prerelease string, ok bool) {
 	s := strings.TrimSpace(v)
 	s = strings.TrimPrefix(s, "v")
 	s = strings.TrimPrefix(s, "V")
-	if idx := strings.IndexAny(s, "-+"); idx != -1 {
+	if idx := strings.IndexByte(s, '+'); idx != -1 {
+		s = s[:idx]
+	}
+	if idx := strings.IndexByte(s, '-'); idx != -1 {
+		prerelease = s[idx+1:]
 		s = s[:idx]
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) < 2 || len(parts) > 3 {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
 	}
 	maj, err1 := strconv.Atoi(parts[0])
 	min, err2 := strconv.Atoi(parts[1])
@@ -32,15 +36,21 @@ func ParseSemver(v string) (major, minor, patch int, ok bool) {
 		pat, err3 = strconv.Atoi(parts[2])
 	}
 	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || min < 0 || pat < 0 {
-		return 0, 0, 0, false
+		return 0, 0, 0, "", false
 	}
-	return maj, min, pat, true
+	return maj, min, pat, prerelease, true
+}
+
+// ParseSemver extracts major, minor, patch integers from strings like "v1.2.3" or "1.2.3-rc1".
+func ParseSemver(v string) (major, minor, patch int, ok bool) {
+	maj, min, pat, _, valid := parseSemverFull(v)
+	return maj, min, pat, valid
 }
 
 // CompareSemver returns 1 if a > b, -1 if a < b, 0 if equal or unparseable.
 func CompareSemver(a, b string) int {
-	aMaj, aMin, aPat, aOk := ParseSemver(a)
-	bMaj, bMin, bPat, bOk := ParseSemver(b)
+	aMaj, aMin, aPat, aPre, aOk := parseSemverFull(a)
+	bMaj, bMin, bPat, bPre, bOk := parseSemverFull(b)
 	if !aOk || !bOk {
 		return 0
 	}
@@ -62,7 +72,20 @@ func CompareSemver(a, b string) int {
 		}
 		return -1
 	}
-	return 0
+	// Release without pre-release tag is strictly newer than a pre-release of the same version.
+	if aPre == bPre {
+		return 0
+	}
+	if aPre == "" {
+		return 1
+	}
+	if bPre == "" {
+		return -1
+	}
+	if aPre > bPre {
+		return 1
+	}
+	return -1
 }
 
 // IsNewer returns true when latest is a valid semver release newer than current.

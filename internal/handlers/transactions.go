@@ -1,8 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"database/sql"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -11,12 +15,18 @@ import (
 	"strings"
 	"time"
 
+	_ "golang.org/x/image/webp"
+
 	"github.com/YeTianXingShi/OurTab/internal/auth"
 	"github.com/YeTianXingShi/OurTab/internal/models"
 	"github.com/google/uuid"
 )
 
-const maxUploadSize = 8 << 20 // 8MB
+const (
+	maxUploadSize     = 8 << 20 // 8MB
+	maxImageDimension = 6000
+	maxImagePixels    = 25_000_000 // 25MP decompression-bomb cap
+)
 
 func (s *Server) fetchTransactionByID(id string) (*models.Transaction, error) {
 	var t models.Transaction
@@ -62,7 +72,11 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(userIDs) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"transactions": []models.Transaction{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"transactions": []models.Transaction{},
+			"hasMore":      false,
+			"nextOffset":   0,
+		})
 		return
 	}
 
@@ -97,8 +111,8 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 		args = append(args, catID)
 	}
 	if search := strings.TrimSpace(q.Get("q")); search != "" {
-		where = append(where, "(t.note LIKE ? OR c.name LIKE ?)")
-		pattern := "%" + search + "%"
+		where = append(where, `(t.note LIKE ? ESCAPE '\' OR c.name LIKE ? ESCAPE '\')`)
+		pattern := "%" + escapeLikePattern(search) + "%"
 		args = append(args, pattern, pattern)
 	}
 
@@ -106,6 +120,12 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed <= 1000 {
 			limit = parsed
+		}
+	}
+	offset := 0
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		if parsed, err := strconv.Atoi(rawOffset); err == nil && parsed >= 0 && parsed <= 1_000_000 {
+			offset = parsed
 		}
 	}
 
@@ -118,10 +138,10 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 		JOIN users u ON u.id = t.user_id
 		JOIN categories c ON c.id = t.category_id
 		WHERE %s
-		ORDER BY t.occurred_on DESC, t.created_at DESC
-		LIMIT ?
+		ORDER BY t.occurred_on DESC, t.created_at DESC, t.id DESC
+		LIMIT ? OFFSET ?
 	`, strings.Join(where, " AND "))
-	args = append(args, limit)
+	args = append(args, limit+1, offset)
 
 	rows, err := s.Store.DB.Query(query, args...)
 	if err != nil {
@@ -153,8 +173,22 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 		}
 		list = append(list, t)
 	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "遍历账单数据失败")
+		return
+	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"transactions": list})
+	hasMore := false
+	if len(list) > limit {
+		hasMore = true
+		list = list[:limit]
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"transactions": list,
+		"hasMore":      hasMore,
+		"nextOffset":   offset + len(list),
+	})
 }
 
 type transactionPayload struct {
@@ -173,6 +207,40 @@ func validateDateStr(s string) bool {
 	return err == nil
 }
 
+// ensureUploadOwnership verifies that filename exists on disk and belongs to myID
+// (either recorded in uploads or already attached to one of myID's transactions).
+func (s *Server) ensureUploadOwnership(myID, filename string) (int, string) {
+	if filename == "" {
+		return 0, ""
+	}
+	fullPath := filepath.Join(s.Cfg.UploadsDir, filename)
+	if _, err := os.Stat(fullPath); err != nil {
+		return http.StatusBadRequest, "所引用的图片不存在或已失效"
+	}
+
+	var uploadOwner string
+	err := s.Store.DB.QueryRow(`SELECT user_id FROM uploads WHERE filename = ?`, filename).Scan(&uploadOwner)
+	if err == nil {
+		if uploadOwner != myID {
+			return http.StatusForbidden, "无权引用他人的上传图片"
+		}
+		return 0, ""
+	}
+	if err != sql.ErrNoRows {
+		return http.StatusInternalServerError, "校验图片归属失败"
+	}
+
+	// Fallback for legacy images not yet in uploads table: must already belong to myID
+	var ownCount int
+	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM transactions WHERE image_path = ? AND user_id = ?`, filename, myID).Scan(&ownCount); err != nil {
+		return http.StatusInternalServerError, "校验图片归属失败"
+	}
+	if ownCount > 0 {
+		return 0, ""
+	}
+	return http.StatusForbidden, "无权引用未归属当前账号的图片"
+}
+
 func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request) {
 	myID := auth.UserIDFromContext(r.Context())
 	var req transactionPayload
@@ -181,14 +249,14 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Idempotent offline sync: return existing transaction if clientId already synced
+	// Idempotent offline sync: return existing transaction if clientId already synced by this user
 	req.ClientID = strings.TrimSpace(req.ClientID)
 	if req.ClientID != "" {
 		var existingID string
-		err := s.Store.DB.QueryRow(`SELECT id FROM transactions WHERE client_id = ?`, req.ClientID).Scan(&existingID)
+		err := s.Store.DB.QueryRow(`SELECT id FROM transactions WHERE client_id = ? AND user_id = ?`, req.ClientID, myID).Scan(&existingID)
 		if err == nil && existingID != "" {
-			txObj, _ := s.fetchTransactionByID(existingID)
-			if txObj != nil {
+			txObj, fetchErr := s.fetchTransactionByID(existingID)
+			if fetchErr == nil && txObj != nil {
 				writeJSON(w, http.StatusOK, map[string]any{"transaction": txObj, "deduplicated": true})
 				return
 			}
@@ -199,8 +267,8 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "账单类型必须为 expense 或 income")
 		return
 	}
-	if req.AmountCents <= 0 {
-		writeError(w, http.StatusBadRequest, "金额必须大于 0")
+	if req.AmountCents <= 0 || req.AmountCents > MaxAmountCents {
+		writeError(w, http.StatusBadRequest, "金额需大于 0 且不超过 1 亿元")
 		return
 	}
 	if req.Scope != "personal" && req.Scope != "shared" {
@@ -212,6 +280,10 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 	}
 	req.Note = strings.TrimSpace(req.Note)
 	req.ImagePath = sanitizeImageFilename(req.ImagePath)
+	if status, msg := s.ensureUploadOwnership(myID, req.ImagePath); status != 0 {
+		writeError(w, status, msg)
+		return
+	}
 
 	var catType string
 	err := s.Store.DB.QueryRow(`SELECT type FROM categories WHERE id = ?`, req.CategoryID).Scan(&catType)
@@ -239,11 +311,27 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		INSERT INTO transactions (id, client_id, user_id, type, amount_cents, category_id, scope, occurred_on, note, image_path, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, clientIDArg, myID, req.Type, req.AmountCents, req.CategoryID, req.Scope, req.OccurredOn, req.Note, req.ImagePath, now, now); err != nil {
+		// Handle concurrent duplicate client_id race atomically instead of returning 500
+		if req.ClientID != "" && strings.Contains(strings.ToLower(err.Error()), "unique") {
+			var existingID string
+			if qErr := s.Store.DB.QueryRow(`SELECT id FROM transactions WHERE client_id = ? AND user_id = ?`, req.ClientID, myID).Scan(&existingID); qErr == nil && existingID != "" {
+				if txObj, fetchErr := s.fetchTransactionByID(existingID); fetchErr == nil && txObj != nil {
+					writeJSON(w, http.StatusOK, map[string]any{"transaction": txObj, "deduplicated": true})
+					return
+				}
+			}
+			writeError(w, http.StatusConflict, "账单客户端标识已存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "保存账单失败")
 		return
 	}
 
-	created, _ := s.fetchTransactionByID(id)
+	created, err := s.fetchTransactionByID(id)
+	if err != nil || created == nil {
+		writeError(w, http.StatusInternalServerError, "读取已保存账单失败")
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"transaction": created})
 }
 
@@ -275,8 +363,8 @@ func (s *Server) HandleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "账单类型无效")
 		return
 	}
-	if req.AmountCents <= 0 {
-		writeError(w, http.StatusBadRequest, "金额必须大于 0")
+	if req.AmountCents <= 0 || req.AmountCents > MaxAmountCents {
+		writeError(w, http.StatusBadRequest, "金额需大于 0 且不超过 1 亿元")
 		return
 	}
 	if req.Scope != "personal" && req.Scope != "shared" {
@@ -294,6 +382,13 @@ func (s *Server) HandleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 	}
 
 	newImage := sanitizeImageFilename(req.ImagePath)
+	if newImage != "" && newImage != oldImage {
+		if status, msg := s.ensureUploadOwnership(myID, newImage); status != 0 {
+			writeError(w, status, msg)
+			return
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.Store.DB.Exec(`
 		UPDATE transactions
@@ -308,7 +403,11 @@ func (s *Server) HandleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 		s.cleanupUploadIfUnused(oldImage)
 	}
 
-	updated, _ := s.fetchTransactionByID(id)
+	updated, err := s.fetchTransactionByID(id)
+	if err != nil || updated == nil {
+		writeError(w, http.StatusInternalServerError, "读取更新后的账单失败")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"transaction": updated})
 }
 
@@ -331,10 +430,28 @@ func (s *Server) HandleDeleteTransaction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if _, err := s.Store.DB.Exec(`DELETE FROM transactions WHERE id = ? AND user_id = ?`, id, myID); err != nil {
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "启动删除事务失败")
+		return
+	}
+	defer tx.Rollback()
+
+	// If this transaction was created by confirming a recurring bill, remove its occurrence record
+	// so the user can re-confirm or skip that period cleanly.
+	if _, err := tx.Exec(`DELETE FROM recurring_occurrences WHERE transaction_id = ?`, id); err != nil {
+		writeError(w, http.StatusInternalServerError, "清理周期关联失败")
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM transactions WHERE id = ? AND user_id = ?`, id, myID); err != nil {
 		writeError(w, http.StatusInternalServerError, "删除账单失败")
 		return
 	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "提交删除失败")
+		return
+	}
+
 	if oldImage != "" {
 		s.cleanupUploadIfUnused(oldImage)
 	}
@@ -361,15 +478,118 @@ func (s *Server) cleanupUploadIfUnused(filename string) {
 	var count int
 	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM transactions WHERE image_path = ?`, filename).Scan(&count); err == nil && count == 0 {
 		_ = os.Remove(filepath.Join(s.Cfg.UploadsDir, filename))
+		_, _ = s.Store.DB.Exec(`DELETE FROM uploads WHERE filename = ?`, filename)
 	}
 }
 
+// CleanupOrphanUploads deletes uploaded image files older than maxAge that are not referenced by any transaction.
+func (s *Server) CleanupOrphanUploads(maxAge time.Duration) int {
+	if s.Cfg == nil || s.Cfg.UploadsDir == "" || s.Store == nil {
+		return 0
+	}
+	entries, err := os.ReadDir(s.Cfg.UploadsDir)
+	if err != nil {
+		return 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := sanitizeImageFilename(e.Name())
+		if name == "" || name != e.Name() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(cutoff) {
+			continue
+		}
+		var count int
+		if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM transactions WHERE image_path = ?`, name).Scan(&count); err != nil {
+			continue
+		}
+		if count == 0 {
+			if err := os.Remove(filepath.Join(s.Cfg.UploadsDir, name)); err == nil {
+				_, _ = s.Store.DB.Exec(`DELETE FROM uploads WHERE filename = ?`, name)
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+func imageHasTransparency(img image.Image) bool {
+	if opaque, ok := img.(interface{ Opaque() bool }); ok {
+		return !opaque.Opaque()
+	}
+	return false
+}
+
+// sanitizeAndReencodeImage validates format and dimensions, decodes JPEG/PNG/WebP,
+// and re-encodes into clean JPEG or PNG bytes with all EXIF/GPS/metadata stripped.
+func sanitizeAndReencodeImage(raw []byte) ([]byte, string, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", fmt.Errorf("仅支持有效的 JPG、PNG 或 WebP 格式图片")
+	}
+	switch format {
+	case "jpeg", "png", "webp":
+	default:
+		return nil, "", fmt.Errorf("仅支持 JPG、PNG 或 WebP 格式图片")
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxImageDimension || cfg.Height > maxImageDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, "", fmt.Errorf("图片分辨率超出限制（最大支持 %d×%d）", maxImageDimension, maxImageDimension)
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", fmt.Errorf("图片解码失败，请重新选择有效图片")
+	}
+
+	var out bytes.Buffer
+	if format == "png" || (format == "webp" && imageHasTransparency(img)) {
+		if err := png.Encode(&out, img); err != nil {
+			return nil, "", fmt.Errorf("图片重编码失败")
+		}
+		return out.Bytes(), ".png", nil
+	}
+
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 85}); err != nil {
+		return nil, "", fmt.Errorf("图片重编码失败")
+	}
+	return out.Bytes(), ".jpg", nil
+}
+
 func (s *Server) HandleUploadImage(w http.ResponseWriter, r *http.Request) {
+	myID := auth.UserIDFromContext(r.Context())
+	if s.uploadLimiter != nil {
+		key := myID
+		if key == "" {
+			key = s.clientIP(r)
+		}
+		if s.uploadLimiter.isBlocked(key) {
+			writeError(w, http.StatusTooManyRequests, "图片上传过于频繁，请稍后再试")
+			return
+		}
+		s.uploadLimiter.record(key)
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
 	if err := r.ParseMultipartForm(maxUploadSize); err != nil {
 		writeError(w, http.StatusBadRequest, "图片过大（最大支持 8MB）")
 		return
 	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
 	file, _, err := r.FormFile("file")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "未找到上传的图片文件")
@@ -387,24 +607,26 @@ func (s *Server) HandleUploadImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mimeType := http.DetectContentType(data)
-	var ext string
-	switch mimeType {
-	case "image/jpeg":
-		ext = ".jpg"
-	case "image/png":
-		ext = ".png"
-	case "image/webp":
-		ext = ".webp"
-	default:
-		writeError(w, http.StatusBadRequest, "仅支持 JPG、PNG 或 WebP 格式图片")
+	cleanBytes, ext, err := sanitizeAndReencodeImage(data)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	filename := uuid.NewString() + ext
 	dst := filepath.Join(s.Cfg.UploadsDir, filename)
-	if err := os.WriteFile(dst, data, 0o644); err != nil {
+	if err := os.WriteFile(dst, cleanBytes, 0o644); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存图片失败")
+		return
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.Store.DB.Exec(
+		`INSERT INTO uploads (filename, user_id, created_at) VALUES (?, ?, ?)`,
+		filename, myID, now,
+	); err != nil {
+		_ = os.Remove(dst)
+		writeError(w, http.StatusInternalServerError, "登记图片归属失败")
 		return
 	}
 
@@ -425,6 +647,8 @@ func (s *Server) HandleServeUpload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, filename))
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeFile(w, r, fullPath)
 }

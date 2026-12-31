@@ -2,26 +2,32 @@ import { useState } from 'react'
 import { CalendarClock, Check, X } from 'lucide-react'
 import type { PendingRecurringItem } from '../types'
 import { api } from '../lib/api'
-import { formatMoney } from '../lib/format'
+import { currentMonthISO, formatMoney } from '../lib/format'
 import { CategoryIcon } from '../lib/icons'
 import { useApp } from '../context/AppContext'
 
 interface Props {
   items: PendingRecurringItem[]
-  onActioned: () => void
+  onActioned?: () => void
 }
 
-export function PendingRecurringBanner({ items, onActioned }: Props) {
+function itemKey(item: PendingRecurringItem): string {
+  return `${item.rule.id}:${item.periodYm}`
+}
+
+export function PendingRecurringBanner({ items }: Props) {
   const { toast, bumpDataVersion } = useApp()
   const [editingKey, setEditingKey] = useState<string | null>(null)
   const [amountInput, setAmountInput] = useState('')
   const [noteInput, setNoteInput] = useState('')
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
 
   if (items.length === 0) return null
 
+  const curYM = currentMonthISO()
+
   const startConfirm = (item: PendingRecurringItem) => {
-    setEditingKey(item.rule.id)
+    setEditingKey(itemKey(item))
     setAmountInput((item.rule.amountCents / 100).toString())
     setNoteInput(item.rule.note || item.rule.title)
   }
@@ -32,7 +38,8 @@ export function PendingRecurringBanner({ items, onActioned }: Props) {
       toast('请输入有效金额', 'error')
       return
     }
-    setBusyId(item.rule.id)
+    const key = itemKey(item)
+    setBusyKey(key)
     try {
       await api.confirmRecurring(item.rule.id, {
         periodYm: item.periodYm,
@@ -44,25 +51,25 @@ export function PendingRecurringBanner({ items, onActioned }: Props) {
       toast(`已确认入账：${item.rule.title}`)
       setEditingKey(null)
       bumpDataVersion()
-      onActioned()
     } catch (err) {
       toast(err instanceof Error ? err.message : '确认入账失败', 'error')
     } finally {
-      setBusyId(null)
+      setBusyKey(null)
     }
   }
 
   const handleSkip = async (item: PendingRecurringItem) => {
-    setBusyId(item.rule.id)
+    const key = itemKey(item)
+    setBusyKey(key)
     try {
       await api.skipRecurring(item.rule.id, item.periodYm)
-      toast(`已跳过本期：${item.rule.title}`)
+      toast(`已跳过 ${item.periodYm} 期：${item.rule.title}`)
       setEditingKey(null)
-      onActioned()
+      bumpDataVersion()
     } catch (err) {
       toast(err instanceof Error ? err.message : '跳过失败', 'error')
     } finally {
-      setBusyId(null)
+      setBusyKey(null)
     }
   }
 
@@ -80,11 +87,13 @@ export function PendingRecurringBanner({ items, onActioned }: Props) {
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {items.map((item) => {
-          const isEditing = editingKey === item.rule.id
-          const isBusy = busyId === item.rule.id
+          const key = itemKey(item)
+          const isEditing = editingKey === key
+          const isBusy = busyKey === key
+          const isPrevMonth = item.periodYm < curYM
           return (
             <div
-              key={item.rule.id}
+              key={key}
               style={{
                 padding: '12px 14px',
                 borderRadius: 14,
@@ -102,17 +111,28 @@ export function PendingRecurringBanner({ items, onActioned }: Props) {
                     style={{
                       width: 36,
                       height: 36,
-                      backgroundColor: `${item.rule.categoryColor || '#D97757'}1F`,
+                      backgroundColor: `${item.rule.categoryColor || '#7C5CDB'}1F`,
                     }}
                   >
                     <CategoryIcon name={item.rule.categoryIcon} size={17} color={item.rule.categoryColor} />
                   </div>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 600, fontSize: 14 }}>{item.rule.title}</span>
                       <span className={`pill ${item.rule.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
                         {item.rule.scope === 'shared' ? '公共' : '个人'}
                       </span>
+                      {isPrevMonth && (
+                        <span
+                          className="pill"
+                          style={{
+                            background: 'var(--warning-soft)',
+                            color: 'var(--warning)',
+                          }}
+                        >
+                          上月待处理 ({item.periodYm})
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                       {item.rule.categoryName} · {item.effectiveDate} 到期
@@ -138,6 +158,7 @@ export function PendingRecurringBanner({ items, onActioned }: Props) {
                     <input
                       className="input"
                       type="number"
+                      inputMode="decimal"
                       step="0.01"
                       placeholder="金额（元）"
                       value={amountInput}

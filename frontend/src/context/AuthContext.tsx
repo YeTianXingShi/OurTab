@@ -1,9 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { api, ApiError } from '../lib/api'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { api, ApiError, NetworkOfflineError, setUnauthorizedHandler } from '../lib/api'
 import type { AuthStatus, User } from '../types'
 
 interface AuthContextValue {
   loading: boolean
+  offlineColdStart: boolean
   status: AuthStatus | null
   user: User | null
   partner: User | null
@@ -15,8 +16,27 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
+async function clearRuntimeCaches() {
+  try {
+    localStorage.removeItem('ourtab_categories_cache')
+  } catch {
+    // ignore
+  }
+  if (typeof caches !== 'undefined') {
+    try {
+      await Promise.all([
+        caches.delete('ourtab-api-cache'),
+        caches.delete('ourtab-uploads-cache'),
+      ])
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true)
+  const [offlineColdStart, setOfflineColdStart] = useState(false)
   const [status, setStatus] = useState<AuthStatus | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [partner, setPartner] = useState<User | null>(null)
@@ -26,6 +46,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const st = await api.authStatus()
       setStatus(st)
+      setOfflineColdStart(false)
       if (!st.initialized) {
         setUser(null)
         setPartner(null)
@@ -42,8 +63,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setPartner(null)
         }
       }
-    } catch {
-      // Offline with cached session: keep current state if any
+    } catch (err) {
+      // Offline cold-start when authStatus was never loaded: avoid misrendering first-time setup
+      if (err instanceof NetworkOfflineError) {
+        setOfflineColdStart(true)
+      }
     } finally {
       setLoading(false)
     }
@@ -53,24 +77,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshMe()
   }, [refreshMe])
 
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setUser(null)
+      setPartner(null)
+      setInviteCode('')
+    })
+    return () => setUnauthorizedHandler(null)
+  }, [])
+
   const logout = useCallback(async () => {
     try {
       await api.logout()
     } catch {
       // ignore
     }
+    await clearRuntimeCaches()
     setUser(null)
     setPartner(null)
     setInviteCode('')
   }, [])
 
-  return (
-    <AuthContext.Provider
-      value={{ loading, status, user, partner, inviteCode, refreshMe, logout, setInviteCode }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({ loading, offlineColdStart, status, user, partner, inviteCode, refreshMe, logout, setInviteCode }),
+    [loading, offlineColdStart, status, user, partner, inviteCode, refreshMe, logout],
   )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {

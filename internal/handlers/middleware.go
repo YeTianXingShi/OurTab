@@ -3,6 +3,7 @@ package handlers
 import (
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -27,15 +28,20 @@ func (sr *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if idx := strings.Index(xff, ","); idx != -1 {
-			return strings.TrimSpace(xff[:idx])
+func (s *Server) clientIP(r *http.Request) string {
+	if s.Cfg.IsTrustedProxy(r.RemoteAddr) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if idx := strings.Index(xff, ","); idx != -1 {
+				if first := strings.TrimSpace(xff[:idx]); first != "" {
+					return first
+				}
+			} else {
+				return xff
+			}
 		}
-		return xff
-	}
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		return xri
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			return xri
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -44,13 +50,71 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// ObservabilityMiddleware logs structured HTTP request metadata (without sensitive bodies/headers)
-// and recovers panics with stack traces so remote diagnostics can pinpoint crashes.
+func (s *Server) effectiveHost(r *http.Request) string {
+	if s.Cfg.IsTrustedProxy(r.RemoteAddr) {
+		if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+			if idx := strings.Index(xfh, ","); idx != -1 {
+				xfh = strings.TrimSpace(xfh[:idx])
+			}
+			if xfh != "" {
+				return strings.ToLower(xfh)
+			}
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(r.Host))
+}
+
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) checkCSRF(r *http.Request) bool {
+	if !isMutatingMethod(r.Method) {
+		return true
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/api/ops/") {
+		return true
+	}
+
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "same-site" && sfs != "none" {
+			return false
+		}
+	}
+
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		originHost := strings.ToLower(u.Host)
+		reqHost := s.effectiveHost(r)
+		if reqHost != "" && originHost != reqHost {
+			// Also check raw r.Host in case proxy didn't set X-Forwarded-Host identically
+			if originHost != strings.ToLower(strings.TrimSpace(r.Host)) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// ObservabilityMiddleware sets security headers, checks same-origin CSRF on mutating APIs,
+// logs structured HTTP request metadata (without sensitive bodies/headers), and recovers panics.
 func (s *Server) ObservabilityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		reqID := uuid.NewString()[:8]
 		w.Header().Set("X-Request-Id", reqID)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 
 		defer func() {
@@ -69,7 +133,11 @@ func (s *Server) ObservabilityMiddleware(next http.Handler) http.Handler {
 			}
 		}()
 
-		next.ServeHTTP(rec, r)
+		if !s.checkCSRF(r) {
+			writeError(rec, http.StatusForbidden, "非法跨站请求")
+		} else {
+			next.ServeHTTP(rec, r)
+		}
 
 		if s.Logger == nil {
 			return
@@ -96,7 +164,7 @@ func (s *Server) ObservabilityMiddleware(next http.Handler) http.Handler {
 			"status", rec.status,
 			"latency_ms", latencyMs,
 			"bytes", rec.bytes,
-			"ip", clientIP(r),
+			"ip", s.clientIP(r),
 		}
 		if rec.status >= 500 {
 			s.Logger.Slog.Error("api request failed", attrs...)

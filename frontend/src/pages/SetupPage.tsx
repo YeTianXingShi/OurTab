@@ -1,15 +1,15 @@
 import React, { useState } from 'react'
-import { HeartHandshake, KeyRound, LogIn, UserPlus } from 'lucide-react'
+import { HeartHandshake, KeyRound, LogIn, RefreshCw, UserPlus, WifiOff } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
 import { api } from '../lib/api'
 import { AVATAR_OPTIONS } from '../lib/icons'
 
 export function SetupPage() {
-  const { status, refreshMe } = useAuth()
+  const { status, offlineColdStart, refreshMe } = useAuth()
   const { toast } = useApp()
 
-  const isFirstSetup = !status?.initialized
+  const isFirstSetup = Boolean(status && !status.initialized)
   const canJoin = Boolean(status?.initialized && status?.registrationOpen)
 
   const [mode, setMode] = useState<'login' | 'join'>('login')
@@ -19,6 +19,37 @@ export function SetupPage() {
   const [inviteCode, setInviteCode] = useState('')
   const [avatar, setAvatar] = useState(isFirstSetup ? '🍑' : '🥑')
   const [busy, setBusy] = useState(false)
+
+  if (!status && offlineColdStart) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card" style={{ textAlign: 'center', alignItems: 'center', gap: 14 }}>
+          <WifiOff size={32} style={{ color: 'var(--primary)' }} />
+          <div>
+            <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>暂时无法连接到服务器</h1>
+            <p style={{ margin: '6px 0 0', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+              当前处于离线状态或服务正在重启，请检查网络后重试。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true)
+              try {
+                await refreshMe()
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <RefreshCw size={15} className={busy ? 'spin' : ''} /> {busy ? '连接中...' : '重新连接'}
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()

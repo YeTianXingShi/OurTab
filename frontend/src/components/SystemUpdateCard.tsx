@@ -54,29 +54,46 @@ export function SystemUpdateCard() {
 
       // Wait briefly for graceful shutdown & launcher restart, then poll /api/health
       const deadline = Date.now() + 45_000
+      const prevVersion = updateStatus.currentVersion
       let ready = false
+      let sawDown = false
       await new Promise((r) => setTimeout(r, 1500))
 
       while (Date.now() < deadline) {
         try {
           const h = await api.health()
           if (h.status === 'ok') {
-            ready = true
-            break
+            if (h.version === res.targetVersion || (sawDown && h.version !== prevVersion)) {
+              ready = true
+              break
+            }
           }
         } catch {
           // Server still restarting
+          sawDown = true
         }
         await new Promise((r) => setTimeout(r, 1200))
       }
 
       if (ready) {
-        setRestartPhase('更新完成，正在刷新页面...')
-        // Prompt PWA service worker to pick up the new embedded assets
+        setRestartPhase('更新完成，正在刷新 PWA 缓存...')
         if ('serviceWorker' in navigator) {
           try {
             const regs = await navigator.serviceWorker.getRegistrations()
+            const swChanged = new Promise<void>((resolve) => {
+              const timer = window.setTimeout(resolve, 3500)
+              const onCtrl = () => {
+                window.clearTimeout(timer)
+                navigator.serviceWorker.removeEventListener('controllerchange', onCtrl)
+                resolve()
+              }
+              navigator.serviceWorker.addEventListener('controllerchange', onCtrl)
+            })
             await Promise.all(regs.map((r) => r.update()))
+            const hasPending = regs.some((r) => r.installing || r.waiting)
+            if (hasPending) {
+              await swChanged
+            }
           } catch {
             // ignore
           }

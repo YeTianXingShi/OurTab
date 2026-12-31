@@ -65,8 +65,15 @@ while true; do
   start_ts=$(date +%s)
   "${ACTIVE_BIN}" &
   child_pid=$!
-  wait "${child_pid}"
-  exit_code=$?
+
+  while true; do
+    wait "${child_pid}"
+    exit_code=$?
+    if [ "${stopping}" -eq 1 ] && kill -0 "${child_pid}" 2>/dev/null; then
+      continue
+    fi
+    break
+  done
   child_pid=""
 
   if [ "${stopping}" -eq 1 ]; then

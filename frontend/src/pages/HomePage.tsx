@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Copy, HeartHandshake, ReceiptText, Search } from 'lucide-react'
-import { api } from '../lib/api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, Copy, HeartHandshake, ReceiptText, RefreshCw, Search, X } from 'lucide-react'
+import { api, isAbortError } from '../lib/api'
 import type { BudgetSummary, PendingRecurringItem, Transaction, TxScope, TxType } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
@@ -8,6 +8,8 @@ import { formatDateHeading, formatMoney } from '../lib/format'
 import { BudgetCard } from '../components/BudgetCard'
 import { PendingRecurringBanner } from '../components/PendingRecurringBanner'
 import { TransactionItem } from '../components/TransactionItem'
+
+const PAGE_SIZE = 50
 
 export function HomePage() {
   const { user, partner, inviteCode } = useAuth()
@@ -23,52 +25,129 @@ export function HomePage() {
 
   const [budget, setBudget] = useState<BudgetSummary | null>(null)
   const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [nextOffset, setNextOffset] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [pendingRecurring, setPendingRecurring] = useState<PendingRecurringItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
   const [filterScope, setFilterScope] = useState<TxScope | ''>('')
   const [filterType, setFilterType] = useState<TxType | ''>('')
   const [searchText, setSearchText] = useState('')
-
-  const loadData = useCallback(async () => {
-    try {
-      const [budgetRes, txRes, recRes] = await Promise.all([
-        api.getBudgetSummary(viewScope),
-        api.listTransactions({
-          view: viewScope,
-          scope: filterScope,
-          type: filterType,
-          q: searchText.trim() || undefined,
-          limit: 150,
-        }),
-        viewScope === 'mine' ? api.listPendingRecurring() : Promise.resolve({ pending: [] }),
-      ])
-      setBudget(budgetRes)
-      setTransactions(txRes.transactions)
-      setPendingRecurring(recRes.pending)
-    } catch {
-      // Offline fallback: keep existing cached state
-    } finally {
-      setLoading(false)
-    }
-  }, [viewScope, filterScope, filterType, searchText])
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
-    loadData()
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchText.trim())
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [searchText])
+
+  const loadData = useCallback(async () => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setLoadError('')
+
+    try {
+      const [budgetRes, txRes, recRes] = await Promise.all([
+        api.getBudgetSummary(viewScope, undefined, controller.signal),
+        api.listTransactions(
+          {
+            view: viewScope,
+            scope: filterScope,
+            type: filterType,
+            q: debouncedSearch || undefined,
+            limit: PAGE_SIZE,
+            offset: 0,
+          },
+          controller.signal,
+        ),
+        viewScope === 'mine'
+          ? api.listPendingRecurring(controller.signal)
+          : Promise.resolve({ pending: [] }),
+      ])
+      if (controller.signal.aborted) return
+      setBudget(budgetRes)
+      setTransactions(txRes.transactions)
+      setHasMore(Boolean(txRes.hasMore))
+      setNextOffset(txRes.nextOffset ?? txRes.transactions.length)
+      setPendingRecurring(recRes.pending)
+    } catch (err) {
+      if (isAbortError(err)) return
+      setLoadError(err instanceof Error ? err.message : '加载账单失败，请检查网络后重试')
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoading(false)
+      }
+    }
+  }, [viewScope, filterScope, filterType, debouncedSearch])
+
+  useEffect(() => {
+    void loadData()
+    return () => {
+      abortRef.current?.abort()
+    }
   }, [loadData, dataVersion])
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return
+    setLoadingMore(true)
+    try {
+      const res = await api.listTransactions({
+        view: viewScope,
+        scope: filterScope,
+        type: filterType,
+        q: debouncedSearch || undefined,
+        limit: PAGE_SIZE,
+        offset: nextOffset,
+      })
+      setTransactions((prev) => {
+        const seen = new Set(prev.map((t) => t.id))
+        const appended = res.transactions.filter((t) => !seen.has(t.id))
+        return [...prev, ...appended]
+      })
+      setHasMore(Boolean(res.hasMore))
+      setNextOffset(res.nextOffset ?? nextOffset + res.transactions.length)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '加载更多账单失败', 'error')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  // Create and cleanly revoke object URLs for queued offline photos
+  const [offlinePhotoUrls, setOfflinePhotoUrls] = useState<Map<string, string>>(() => new Map())
+  useEffect(() => {
+    const nextMap = new Map<string, string>()
+    for (const item of pendingOffline) {
+      if (item.imageBlob) {
+        nextMap.set(item.clientId, URL.createObjectURL(item.imageBlob))
+      }
+    }
+    setOfflinePhotoUrls(nextMap)
+    return () => {
+      for (const url of nextMap.values()) {
+        URL.revokeObjectURL(url)
+      }
+    }
+  }, [pendingOffline])
 
   // Merge pending offline transactions into current view optimistically
   const mergedTransactions = useMemo(() => {
     if (viewScope === 'partner' || pendingOffline.length === 0 || !user) return transactions
     const catMap = new Map(categories.map((c) => [c.id, c]))
+    const needle = debouncedSearch.toLowerCase()
     const offlineTxs: Transaction[] = pendingOffline
       .filter((item) => item.userId === user.id)
       .filter((item) => !filterScope || item.scope === filterScope)
       .filter((item) => !filterType || item.type === filterType)
       .filter((item) => {
-        if (!searchText.trim()) return true
-        const catName = catMap.get(item.categoryId)?.name || ''
-        return item.note.includes(searchText.trim()) || catName.includes(searchText.trim())
+        if (!needle) return true
+        const catName = (catMap.get(item.categoryId)?.name || '').toLowerCase()
+        return item.note.toLowerCase().includes(needle) || catName.includes(needle)
       })
       .map((item) => {
         const cat = catMap.get(item.categoryId)
@@ -83,11 +162,12 @@ export function HomePage() {
           categoryId: item.categoryId,
           categoryName: cat?.name || '未分类',
           categoryIcon: cat?.icon || 'tag',
-          categoryColor: cat?.color || '#D97757',
+          categoryColor: cat?.color || '#7C5CDB',
           scope: item.scope,
           occurredOn: item.occurredOn,
           note: item.note,
-          imagePath: '',
+          imagePath: item.uploadedImagePath || '',
+          localImageUrl: offlinePhotoUrls.get(item.clientId),
           createdAt: item.createdAt,
           updatedAt: item.createdAt,
           pendingSync: true,
@@ -100,7 +180,7 @@ export function HomePage() {
       if (a.occurredOn !== b.occurredOn) return b.occurredOn.localeCompare(a.occurredOn)
       return b.createdAt.localeCompare(a.createdAt)
     })
-  }, [transactions, pendingOffline, viewScope, user, categories, filterScope, filterType, searchText])
+  }, [transactions, pendingOffline, offlinePhotoUrls, viewScope, user, categories, filterScope, filterType, debouncedSearch])
 
   // Offline expense delta for current budget cycle
   const offlineExpenseDelta = useMemo(() => {
@@ -172,6 +252,30 @@ export function HomePage() {
         </section>
       )}
 
+      {loadError && (
+        <div
+          className="card card-compact"
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: 'var(--danger-soft)',
+            color: 'var(--danger)',
+            borderColor: 'transparent',
+            fontSize: 13,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <AlertCircle size={15} /> {loadError}
+          </span>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => void loadData()}>
+            <RefreshCw size={13} /> 重试
+          </button>
+        </div>
+      )}
+
       <BudgetCard
         summary={budget}
         offlineExpenseDeltaCents={offlineExpenseDelta}
@@ -179,9 +283,7 @@ export function HomePage() {
         onManageBudget={() => setTab('budget')}
       />
 
-      {viewScope === 'mine' && (
-        <PendingRecurringBanner items={pendingRecurring} onActioned={loadData} />
-      )}
+      {viewScope === 'mine' && <PendingRecurringBanner items={pendingRecurring} />}
 
       {/* Filters & Search */}
       <div className="filter-bar">
@@ -194,34 +296,53 @@ export function HomePage() {
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
           />
+          {searchText && (
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-label="清空搜索"
+              style={{ padding: 2, display: 'inline-flex', alignItems: 'center' }}
+              onClick={() => {
+                setSearchText('')
+                setDebouncedSearch('')
+              }}
+            >
+              <X size={14} style={{ color: 'var(--text-muted)' }} />
+            </button>
+          )}
         </div>
 
         <button
           className={`filter-chip ${filterScope === '' ? 'active' : ''}`}
+          aria-pressed={filterScope === ''}
           onClick={() => setFilterScope('')}
         >
           全部归属
         </button>
         <button
           className={`filter-chip ${filterScope === 'personal' ? 'active' : ''}`}
+          aria-pressed={filterScope === 'personal'}
           onClick={() => setFilterScope(filterScope === 'personal' ? '' : 'personal')}
         >
           个人
         </button>
         <button
           className={`filter-chip ${filterScope === 'shared' ? 'active' : ''}`}
+          aria-pressed={filterScope === 'shared'}
           onClick={() => setFilterScope(filterScope === 'shared' ? '' : 'shared')}
         >
           公共
         </button>
         <button
           className={`filter-chip ${filterType === 'expense' ? 'active' : ''}`}
+          aria-pressed={filterType === 'expense'}
           onClick={() => setFilterType(filterType === 'expense' ? '' : 'expense')}
         >
           仅支出
         </button>
         <button
           className={`filter-chip ${filterType === 'income' ? 'active' : ''}`}
+          aria-pressed={filterType === 'income'}
           onClick={() => setFilterType(filterType === 'income' ? '' : 'income')}
         >
           仅收入
@@ -260,6 +381,20 @@ export function HomePage() {
               </div>
             </div>
           ))}
+
+          {hasMore && (
+            <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 4 }}>
+              <button
+                id="home-load-more-btn"
+                type="button"
+                className="btn btn-secondary"
+                disabled={loadingMore}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore ? '加载中...' : '加载更多历史账单'}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </>

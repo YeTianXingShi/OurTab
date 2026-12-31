@@ -13,11 +13,17 @@ export interface QueuedTransaction {
   occurredOn: string
   note: string
   imageBlob?: Blob
+  uploadedImagePath?: string
+  lastError?: string
+  failedPermanent?: boolean
   createdAt: string
 }
 
+let dbPromise: Promise<IDBDatabase> | null = null
+
 function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise
+  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1)
     req.onupgradeneeded = () => {
       const db = req.result
@@ -25,9 +31,23 @@ function openDB(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: 'clientId' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      db.onclose = () => {
+        dbPromise = null
+      }
+      db.onversionchange = () => {
+        db.close()
+        dbPromise = null
+      }
+      resolve(db)
+    }
+    req.onerror = () => {
+      dbPromise = null
+      reject(req.error)
+    }
   })
+  return dbPromise
 }
 
 export async function enqueueOfflineTransaction(item: QueuedTransaction): Promise<void> {
@@ -38,6 +58,10 @@ export async function enqueueOfflineTransaction(item: QueuedTransaction): Promis
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
   })
+}
+
+export async function updateOfflineTransaction(item: QueuedTransaction): Promise<void> {
+  return enqueueOfflineTransaction(item)
 }
 
 export async function listOfflineTransactions(): Promise<QueuedTransaction[]> {

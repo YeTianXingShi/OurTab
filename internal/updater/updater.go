@@ -69,18 +69,20 @@ type Manager struct {
 	repo           string
 	binDir         string
 	apiBaseURL     string // overridable in tests
+	githubToken    string
 	httpClient     *http.Client
+	downloadClient *http.Client
 	logger         *logging.Logger
 	onRestart      func()
 	hotUpdateReady bool
 
-	mu             sync.Mutex
-	cachedStatus   *Status
-	cachedAt       time.Time
-	cachedBinURL   string
-	cachedSumURL   string
-	cachedAsset    string
-	updating       atomic.Bool
+	mu           sync.Mutex
+	cachedStatus *Status
+	cachedAt     time.Time
+	cachedBinURL string
+	cachedSumURL string
+	cachedAsset  string
+	updating     atomic.Bool
 }
 
 func New(repo, binDir string, logger *logging.Logger, onRestart func()) *Manager {
@@ -90,10 +92,19 @@ func New(repo, binDir string, logger *logging.Logger, onRestart func()) *Manager
 		repo:           repo,
 		binDir:         binDir,
 		apiBaseURL:     "https://api.github.com",
-		httpClient:     &http.Client{Timeout: 60 * time.Second},
+		githubToken:    strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		httpClient:     &http.Client{Timeout: 20 * time.Second},
+		downloadClient: &http.Client{Timeout: 5 * time.Minute},
 		logger:         logger,
 		onRestart:      onRestart,
 		hotUpdateReady: launcherActive,
+	}
+}
+
+func (m *Manager) applyGitHubHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", "OurTab/"+version.Version)
+	if m.githubToken != "" {
+		req.Header.Set("Authorization", "Bearer "+m.githubToken)
 	}
 }
 
@@ -141,7 +152,7 @@ func (m *Manager) Check(ctx context.Context, force bool) (*Status, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "OurTab/"+version.Version)
+	m.applyGitHubHeaders(req)
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -342,14 +353,28 @@ func (m *Manager) Apply(ctx context.Context) (string, error) {
 		return "", errors.New("新版本程序自检失败，已中止更新")
 	}
 
-	// 5. Backup current hot binary (if any) and atomically swap
+	// 5. Backup current hot binary (if any) atomically and swap
 	targetPath := filepath.Join(m.binDir, "ourtab")
 	prevPath := filepath.Join(m.binDir, "ourtab.prev")
 	markerPath := filepath.Join(m.binDir, ".just_updated")
 
 	if _, statErr := os.Stat(targetPath); statErr == nil {
-		_ = copyFile(targetPath, prevPath)
-		_ = os.Chmod(prevPath, 0o755)
+		prevTmp := filepath.Join(m.binDir, ".ourtab.prev.tmp")
+		if err := copyFile(targetPath, prevTmp); err != nil {
+			_ = os.Remove(prevTmp)
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("备份当前运行版本失败，已中止更新：%w", err)
+		}
+		if err := os.Chmod(prevTmp, 0o755); err != nil {
+			_ = os.Remove(prevTmp)
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("设置备份权限失败，已中止更新：%w", err)
+		}
+		if err := os.Rename(prevTmp, prevPath); err != nil {
+			_ = os.Remove(prevTmp)
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("保存回滚备份失败，已中止更新：%w", err)
+		}
 	}
 
 	if err := os.WriteFile(markerPath, []byte(st.LatestVersion), 0o644); err != nil {
@@ -419,7 +444,11 @@ func (m *Manager) downloadAndHash(ctx context.Context, url, dstPath string) (str
 		return "", err
 	}
 	req.Header.Set("User-Agent", "OurTab/"+version.Version)
-	resp, err := m.httpClient.Do(req)
+	client := m.downloadClient
+	if client == nil {
+		client = m.httpClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("下载新版本二进制失败：%w", err)
 	}
@@ -458,7 +487,7 @@ func (m *Manager) fetchTagCommitSHA(ctx context.Context, tagName string) (string
 		return "", err
 	}
 	req.Header.Set("Accept", "application/vnd.github.sha")
-	req.Header.Set("User-Agent", "OurTab/"+version.Version)
+	m.applyGitHubHeaders(req)
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -485,7 +514,13 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-	_, err = io.Copy(out, in)
-	return err
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

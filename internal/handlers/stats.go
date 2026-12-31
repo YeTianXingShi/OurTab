@@ -29,7 +29,7 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
+	now := s.now()
 	dateRef := strings.TrimSpace(q.Get("date"))
 	var startDate, endDate string
 	var trendLabels []string
@@ -91,24 +91,7 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 	userClause := fmt.Sprintf("t.user_id IN (%s)", strings.Join(placeholders, ","))
 	baseArgs = append(baseArgs, startDate, endDate)
 
-	// 1. Totals
-	if err := s.Store.DB.QueryRow(fmt.Sprintf(`
-		SELECT
-			COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount_cents ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_cents ELSE 0 END), 0)
-		FROM transactions t
-		WHERE %s AND t.occurred_on >= ? AND t.occurred_on <= ?
-	`, userClause), baseArgs...).Scan(&resp.TotalExpense, &resp.TotalIncome); err != nil {
-		writeError(w, http.StatusInternalServerError, "统计总收支失败")
-		return
-	}
-
-	resp.NetSavings = resp.TotalIncome - resp.TotalExpense
-	if resp.TotalIncome > 0 {
-		resp.SavingsRate = math.Round(float64(resp.NetSavings)/float64(resp.TotalIncome)*1000) / 10
-	}
-
-	// 2. Category Breakdown (expense & income)
+	// 1. Category Breakdown (expense & income) — also derives totalExpense & totalIncome in one scan
 	rows, err := s.Store.DB.Query(fmt.Sprintf(`
 		SELECT t.type, t.category_id, c.name, c.icon, c.color, SUM(t.amount_cents) AS total_cents, COUNT(*) AS cnt
 		FROM transactions t
@@ -131,19 +114,34 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if txType == "expense" {
-			if resp.TotalExpense > 0 {
-				b.Percent = math.Round(float64(b.AmountCents)/float64(resp.TotalExpense)*1000) / 10
-			}
+			resp.TotalExpense += b.AmountCents
 			resp.ExpenseBreakdown = append(resp.ExpenseBreakdown, b)
 		} else {
-			if resp.TotalIncome > 0 {
-				b.Percent = math.Round(float64(b.AmountCents)/float64(resp.TotalIncome)*1000) / 10
-			}
+			resp.TotalIncome += b.AmountCents
 			resp.IncomeBreakdown = append(resp.IncomeBreakdown, b)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "遍历分类统计失败")
+		return
+	}
 
-	// 3. Trends (daily for month view, monthly for year view)
+	resp.NetSavings = resp.TotalIncome - resp.TotalExpense
+	if resp.TotalIncome > 0 {
+		resp.SavingsRate = math.Round(float64(resp.NetSavings)/float64(resp.TotalIncome)*1000) / 10
+	}
+	if resp.TotalExpense > 0 {
+		for i := range resp.ExpenseBreakdown {
+			resp.ExpenseBreakdown[i].Percent = math.Round(float64(resp.ExpenseBreakdown[i].AmountCents)/float64(resp.TotalExpense)*1000) / 10
+		}
+	}
+	if resp.TotalIncome > 0 {
+		for i := range resp.IncomeBreakdown {
+			resp.IncomeBreakdown[i].Percent = math.Round(float64(resp.IncomeBreakdown[i].AmountCents)/float64(resp.TotalIncome)*1000) / 10
+		}
+	}
+
+	// 2. Trends (daily for month view, monthly for year view)
 	bucketExpr := "t.occurred_on"
 	if period == "year" {
 		bucketExpr = "substr(t.occurred_on, 1, 7)"
@@ -171,6 +169,10 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 		}
 		trendMap[pt.Label] = pt
 	}
+	if err := trendRows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "遍历趋势数据失败")
+		return
+	}
 
 	for _, lbl := range trendLabels {
 		if pt, ok := trendMap[lbl]; ok {
@@ -192,7 +194,7 @@ func (s *Server) HandleCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
+	now := s.now()
 	y, m := now.Year(), now.Month()
 	if monthParam := strings.TrimSpace(q.Get("month")); len(monthParam) >= 7 {
 		if parsed, err := time.Parse("2006-01", monthParam[:7]); err == nil {
@@ -241,6 +243,10 @@ func (s *Server) HandleCalendar(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		days = append(days, d)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "遍历日历数据失败")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

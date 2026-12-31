@@ -1,5 +1,6 @@
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { AppProvider, useApp } from './context/AppContext'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { Layout } from './components/Layout'
 import { TransactionSheet } from './components/TransactionSheet'
 import { ImageLightbox } from './components/ImageLightbox'
@@ -49,10 +50,12 @@ function RootRouter() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppProvider>
-        <RootRouter />
-      </AppProvider>
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppProvider>
+          <RootRouter />
+        </AppProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   )
 }

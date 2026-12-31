@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -71,30 +72,78 @@ func main() {
 		Addr:              ":" + cfg.Port,
 		Handler:           srv.Routes(web.SPAHandler()),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      5 * time.Minute,
+		IdleTimeout:       120 * time.Second,
 	}
 
-	// Clear hot-update rollback marker once the server has stayed healthy for 15 seconds.
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+
+	// Clear hot-update rollback marker once the server has stayed healthy for 10 seconds
+	// (aligned with ourtab-launcher.sh's 10s rollback window). Verify marker version so a
+	// newly staged update within the first 10s cannot have its marker cleared prematurely.
 	go func() {
-		time.Sleep(15 * time.Second)
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-bgCtx.Done():
+			return
+		case <-timer.C:
+		}
 		marker := filepath.Join(cfg.BinDir, ".just_updated")
-		if _, err := os.Stat(marker); err == nil {
+		raw, err := os.ReadFile(marker)
+		if err != nil {
+			return
+		}
+		markerVer := strings.TrimSpace(string(raw))
+		if markerVer == "" || markerVer == version.Version {
 			_ = os.Remove(marker)
 			logger.Slog.Info("hot-updated binary confirmed healthy", "source", "updater", "version", version.Version)
 		}
 	}()
 
+	// Periodically clean up orphaned uploaded photos older than 24h not referenced by any transaction.
+	go func() {
+		runGC := func() {
+			if removed := srv.CleanupOrphanUploads(24 * time.Hour); removed > 0 {
+				logger.Slog.Info("cleaned orphan upload files", "source", "backend", "removed", removed)
+			}
+		}
+		initTimer := time.NewTimer(2 * time.Minute)
+		defer initTimer.Stop()
+		select {
+		case <-bgCtx.Done():
+			return
+		case <-initTimer.C:
+			runGC()
+		}
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case <-ticker.C:
+				runGC()
+			}
+		}
+	}()
+
+	listenErrCh := make(chan error, 1)
 	go func() {
 		logger.Slog.Info("ourtab server started",
 			"source", "backend",
 			"port", cfg.Port,
 			"data_dir", cfg.DataDir,
+			"timezone", cfg.AppTimezone,
+			"trusted_proxy", cfg.TrustedProxy,
 			"version", version.Version,
 			"commit", version.Commit,
 			"ops_logs_enabled", cfg.LogAPIToken != "",
 		)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Slog.Error("http server listen failed", "source", "backend", "error", err.Error())
-			os.Exit(1)
+			listenErrCh <- err
 		}
 	}()
 
@@ -103,12 +152,17 @@ func main() {
 
 	exitCode := 0
 	select {
+	case err := <-listenErrCh:
+		logger.Slog.Error("http server listen failed", "source", "backend", "error", err.Error())
+		exitCode = 1
 	case sig := <-sigCh:
 		logger.Slog.Info("received shutdown signal", "source", "backend", "signal", sig.String())
 	case <-hotUpdateCh:
 		logger.Slog.Info("restarting for hot update", "source", "updater")
 		exitCode = updater.ExitCodeHotUpdate
 	}
+
+	bgCancel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

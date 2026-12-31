@@ -17,9 +17,9 @@ func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*model
 	startStr := start.Format("2006-01-02")
 	endStr := end.Format("2006-01-02")
 
-	daysTotal := int(end.Sub(start).Hours()/24) + 1
+	daysTotal := calendarDaysInclusive(start, end)
 	today := time.Date(ref.Year(), ref.Month(), ref.Day(), 0, 0, 0, 0, ref.Location())
-	daysLeft := int(end.Sub(today).Hours()/24) + 1
+	daysLeft := calendarDaysInclusive(today, end)
 	if daysLeft < 1 {
 		daysLeft = 1
 	}
@@ -45,21 +45,22 @@ func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*model
 		return nil, err
 	}
 
-	// Category sub-budgets
+	// Category sub-budgets via single grouped JOIN instead of per-row correlated subquery
 	rows, err := s.Store.DB.Query(`
 		SELECT b.category_id, c.name, c.icon, c.color, b.amount_cents,
-		       COALESCE((
-		           SELECT SUM(t.amount_cents)
-		           FROM transactions t
-		           WHERE t.user_id = b.user_id AND t.type = 'expense'
-		             AND t.category_id = b.category_id
-		             AND t.occurred_on >= ? AND t.occurred_on <= ?
-		       ), 0) AS spent_cents
+		       COALESCE(sp.spent_cents, 0) AS spent_cents
 		FROM budgets b
 		JOIN categories c ON c.id = b.category_id
+		LEFT JOIN (
+			SELECT category_id, SUM(amount_cents) AS spent_cents
+			FROM transactions
+			WHERE user_id = ? AND type = 'expense'
+			  AND occurred_on >= ? AND occurred_on <= ?
+			GROUP BY category_id
+		) sp ON sp.category_id = b.category_id
 		WHERE b.user_id = ? AND b.category_id != '' AND b.amount_cents > 0 AND c.is_archived = 0
 		ORDER BY c.sort_order ASC
-	`, startStr, endStr, u.ID)
+	`, u.ID, startStr, endStr, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,6 +74,9 @@ func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*model
 		}
 		item.RemainCents = item.BudgetCents - item.SpentCents
 		catBudgets = append(catBudgets, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	remain := totalBudget - totalSpent
@@ -103,9 +107,9 @@ func (s *Server) HandleGetBudgetSummary(w http.ResponseWriter, r *http.Request) 
 		view = "mine"
 	}
 
-	ref := time.Now()
+	ref := s.now()
 	if rawDate := strings.TrimSpace(r.URL.Query().Get("date")); rawDate != "" {
-		if parsed, err := time.Parse("2006-01-02", rawDate); err == nil {
+		if parsed, err := time.ParseInLocation("2006-01-02", rawDate, s.tzLocation()); err == nil {
 			ref = parsed
 		}
 	}
@@ -215,8 +219,8 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求格式不正确")
 		return
 	}
-	if req.TotalBudgetCents < 0 {
-		writeError(w, http.StatusBadRequest, "预算金额不能为负数")
+	if req.TotalBudgetCents < 0 || req.TotalBudgetCents > MaxAmountCents {
+		writeError(w, http.StatusBadRequest, "预算金额需在 0 至 1 亿元之间")
 		return
 	}
 
@@ -233,8 +237,8 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		if catID == "" {
 			continue
 		}
-		if cb.BudgetCents < 0 {
-			writeError(w, http.StatusBadRequest, "分类子预算不能为负数")
+		if cb.BudgetCents < 0 || cb.BudgetCents > MaxAmountCents {
+			writeError(w, http.StatusBadRequest, "分类子预算金额无效")
 			return
 		}
 		if cb.BudgetCents == 0 {
@@ -247,6 +251,10 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		seenCats[catID] = struct{}{}
 		validCats = append(validCats, cleanCatBudget{CategoryID: catID, BudgetCents: cb.BudgetCents})
 		catSumCents += cb.BudgetCents
+		if catSumCents > MaxAmountCents {
+			writeError(w, http.StatusBadRequest, "分类子预算累计金额超出上限")
+			return
+		}
 	}
 
 	if len(validCats) > 0 {
@@ -261,6 +269,37 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("分类子预算累计（¥%.2f）必须等于月度总预算（¥%.2f）", float64(catSumCents)/100, float64(req.TotalBudgetCents)/100),
 			)
 			return
+		}
+	}
+
+	// Validate all expense categories in one query instead of N+1 inside the transaction loop
+	validExpenseCats := make(map[string]bool)
+	if len(validCats) > 0 {
+		catRows, err := s.Store.DB.Query(`SELECT id FROM categories WHERE type = 'expense' AND is_archived = 0`)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "校验支出分类失败")
+			return
+		}
+		for catRows.Next() {
+			var cid string
+			if err := catRows.Scan(&cid); err != nil {
+				catRows.Close()
+				writeError(w, http.StatusInternalServerError, "读取支出分类失败")
+				return
+			}
+			validExpenseCats[cid] = true
+		}
+		catErr := catRows.Err()
+		catRows.Close()
+		if catErr != nil {
+			writeError(w, http.StatusInternalServerError, "校验支出分类失败")
+			return
+		}
+		for _, cb := range validCats {
+			if !validExpenseCats[cb.CategoryID] {
+				writeError(w, http.StatusBadRequest, "分类子预算仅支持有效的支出分类")
+				return
+			}
 		}
 	}
 
@@ -300,11 +339,6 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, cb := range validCats {
-		var catType string
-		if err := tx.QueryRow(`SELECT type FROM categories WHERE id = ?`, cb.CategoryID).Scan(&catType); err != nil || catType != "expense" {
-			writeError(w, http.StatusBadRequest, "分类子预算仅支持有效的支出分类")
-			return
-		}
 		if _, err := tx.Exec(`
 			INSERT INTO budgets (id, user_id, category_id, amount_cents, updated_at)
 			VALUES (?, ?, ?, ?, ?)
@@ -319,8 +353,12 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	me, _ := s.getUserByID(myID)
-	summary, err := s.computeUserBudgetSummary(me, time.Now())
+	me, err := s.getUserByID(myID)
+	if err != nil || me == nil {
+		writeError(w, http.StatusUnauthorized, "用户不存在")
+		return
+	}
+	summary, err := s.computeUserBudgetSummary(me, s.now())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "刷新预算汇总失败")
 		return

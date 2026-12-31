@@ -10,8 +10,18 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	s.InitRuntime()
 	mux := http.NewServeMux()
 
-	// Healthcheck (returns version so frontend can detect hot-update completion)
+	// Healthcheck (pings SQLite and returns version so frontend can detect hot-update completion)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		if s.Store != nil && s.Store.DB != nil {
+			if err := s.Store.DB.PingContext(r.Context()); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"status":  "unhealthy",
+					"version": version.Version,
+				})
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "ok",
 			"version": version.Version,

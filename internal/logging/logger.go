@@ -23,11 +23,12 @@ const (
 
 // RollingWriter writes structured JSON log lines to both stdout and size/age-rotated files.
 type RollingWriter struct {
-	mu      sync.Mutex
-	dir     string
-	file    *os.File
-	curSize int64
-	mirror  io.Writer
+	mu         sync.Mutex
+	dir        string
+	file       *os.File
+	curSize    int64
+	mirror     io.Writer
+	lastPruned time.Time
 }
 
 type Logger struct {
@@ -106,7 +107,14 @@ func (rw *RollingWriter) Write(p []byte) (int, error) {
 		}
 	}
 	if rw.curSize+int64(len(p)) > MaxFileSizeBytes && rw.curSize > 0 {
-		_ = rw.rotateLocked()
+		if err := rw.rotateLocked(); err != nil || rw.file == nil {
+			return len(p), nil
+		}
+	} else if time.Since(rw.lastPruned) > 6*time.Hour {
+		rw.pruneLocked()
+	}
+	if rw.file == nil {
+		return len(p), nil
 	}
 	n, err := rw.file.Write(p)
 	rw.curSize += int64(n)
@@ -127,6 +135,7 @@ func (rw *RollingWriter) rotateLocked() error {
 }
 
 func (rw *RollingWriter) pruneLocked() {
+	rw.lastPruned = time.Now()
 	entries, err := os.ReadDir(rw.dir)
 	if err != nil {
 		return

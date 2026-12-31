@@ -3,18 +3,29 @@ services:
     image: ghcr.io/yetianxingshi/ourtab:latest
     container_name: ourtab
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${OURTAB_PORT:-8080}:8080"
     environment:
       - PORT=8080
       - DATA_DIR=/data
       - TZ=${TZ:-Asia/Shanghai}
+      - APP_TIMEZONE=${APP_TIMEZONE:-Asia/Shanghai}
+      # 反向代理信任策略：private（默认，信任 Docker/内网反代）、none 或自定义 IP/CIDR
+      - TRUSTED_PROXY=${TRUSTED_PROXY:-private}
       # 留空会自动生成并持久化到 SQLite，无需手动配置
       - JWT_SECRET=${JWT_SECRET:-}
       # auto: 自动识别反向代理 HTTPS；纯内网 HTTP 访问也能正常工作
       - COOKIE_SECURE=${COOKIE_SECURE:-auto}
       # 远程日志与诊断接口专用只读 Token；留空则接口默认关闭（返回 404）
       - LOG_API_TOKEN=${LOG_API_TOKEN:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       # 同时保存 SQLite 数据库 (ourtab.db)、账单照片 (uploads/)、日志 (logs/) 与热更新程序 (bin/)
+      # Linux 宿主机首次挂载若遇到权限问题，请确保 ./data 目录对 UID 10001 可写
       - ./data:/data

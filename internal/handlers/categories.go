@@ -33,6 +33,10 @@ func (s *Server) HandleListCategories(w http.ResponseWriter, r *http.Request) {
 		c.IsArchived = isArch == 1
 		list = append(list, c)
 	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "遍历分类失败")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"categories": list})
 }
 

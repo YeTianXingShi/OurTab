@@ -15,6 +15,10 @@ import (
 	"github.com/YeTianXingShi/OurTab/internal/updater"
 )
 
+// MaxAmountCents caps any single transaction, budget, or recurring amount at 100,000,000.00 yuan
+// (1e10 cents) to prevent integer overflow during aggregations while far exceeding real household needs.
+const MaxAmountCents int64 = 10_000_000_000
+
 type Server struct {
 	Store            *db.Store
 	Auth             *auth.Manager
@@ -24,6 +28,9 @@ type Server struct {
 	StartedAt        time.Time
 	opsAuthLimiter   *ipRateLimiter
 	clientErrLimiter *ipRateLimiter
+	loginLimiter     *ipRateLimiter
+	joinLimiter      *ipRateLimiter
+	uploadLimiter    *ipRateLimiter
 }
 
 func (s *Server) InitRuntime() {
@@ -36,6 +43,40 @@ func (s *Server) InitRuntime() {
 	if s.clientErrLimiter == nil {
 		s.clientErrLimiter = newIPRateLimiter(30, 5*time.Minute)
 	}
+	if s.loginLimiter == nil {
+		s.loginLimiter = newIPRateLimiter(15, 15*time.Minute)
+	}
+	if s.joinLimiter == nil {
+		s.joinLimiter = newIPRateLimiter(10, 15*time.Minute)
+	}
+	if s.uploadLimiter == nil {
+		s.uploadLimiter = newIPRateLimiter(40, 10*time.Minute)
+	}
+	if s.Auth != nil {
+		s.Auth.SetTrustedProxyChecker(func(remoteAddr string) bool {
+			return s.Cfg.IsTrustedProxy(remoteAddr)
+		})
+		if s.Store != nil {
+			s.Auth.SetTokenVersionLookup(s.getUserTokenVersion)
+		}
+	}
+}
+
+func (s *Server) now() time.Time {
+	return s.Cfg.Now()
+}
+
+func (s *Server) tzLocation() *time.Location {
+	return s.Cfg.TZLocation()
+}
+
+func (s *Server) getUserTokenVersion(userID string) (int, error) {
+	var ver int
+	err := s.Store.DB.QueryRow(`SELECT token_version FROM users WHERE id = ?`, userID).Scan(&ver)
+	if err != nil {
+		return 0, err
+	}
+	return ver, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -51,6 +92,11 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	return dec.Decode(dst)
+}
+
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }
 
 func (s *Server) getUserByID(id string) (*models.User, error) {
@@ -108,6 +154,9 @@ func (s *Server) resolveViewUsers(myID, viewScope string) ([]string, string, err
 			}
 			ids = append(ids, id)
 		}
+		if err := rows.Err(); err != nil {
+			return nil, "", err
+		}
 		return ids, "both", nil
 	default:
 		return []string{myID}, "mine", nil
@@ -134,6 +183,14 @@ func computeBudgetCycle(ref time.Time, startDay int) (time.Time, time.Time) {
 	nextStart := time.Date(start.Year(), start.Month()+1, startDay, 0, 0, 0, 0, loc)
 	end := nextStart.AddDate(0, 0, -1)
 	return start, end
+}
+
+// calendarDaysInclusive returns the inclusive number of calendar days between start and end,
+// immune to 23-hour/25-hour DST transition days.
+func calendarDaysInclusive(start, end time.Time) int {
+	s := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+	e := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)
+	return int(e.Sub(s)/(24*time.Hour)) + 1
 }
 
 func daysInMonth(year int, month time.Month) int {

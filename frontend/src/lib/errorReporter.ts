@@ -26,6 +26,14 @@ export function reportClientError(kind: ErrorKind, err: unknown, context = ''): 
   const lastSent = recentKeys.get(dedupeKey)
   if (lastSent && now - lastSent < 30_000) return
 
+  if (recentKeys.size > 100) {
+    for (const [k, ts] of recentKeys.entries()) {
+      if (now - ts >= 60_000) {
+        recentKeys.delete(k)
+      }
+    }
+  }
+
   recentKeys.set(dedupeKey, now)
   sentInWindow++
 

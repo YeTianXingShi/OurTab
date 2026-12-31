@@ -219,7 +219,8 @@ func TestCoupleFlowBudgetRecurringAndStats(t *testing.T) {
 		t.Fatalf("save balanced budget failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	today := time.Now().Format("2006-01-02")
+	nowCN := time.Now().In(config.DefaultLocation())
+	today := nowCN.Format("2006-01-02")
 
 	// 6. Alice creates an expense with clientId (idempotent offline sync test)
 	txPayload := map[string]any{
@@ -275,7 +276,7 @@ func TestCoupleFlowBudgetRecurringAndStats(t *testing.T) {
 		"amountCents": 200000,
 		"categoryId":  "exp_housing",
 		"scope":       "shared",
-		"dayOfMonth":  1,
+		"dayOfMonth":  nowCN.Day(),
 		"note":        "月租",
 	}, aliceCookies)
 	if rec.Code != http.StatusCreated {

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, Plus } from 'lucide-react'
-import { api } from '../lib/api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react'
+import { api, isAbortError } from '../lib/api'
 import type { CalendarDaySummary, Transaction } from '../types'
 import { useApp } from '../context/AppContext'
 import { currentMonthISO, formatDateHeading, formatMoney, formatShortMoney, todayISO } from '../lib/format'
@@ -15,39 +15,62 @@ export function CalendarPage() {
   const [selectedDate, setSelectedDate] = useState(todayISO())
   const [dayTxs, setDayTxs] = useState<Transaction[]>([])
   const [loadingDay, setLoadingDay] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const monthAbortRef = useRef<AbortController | null>(null)
+  const dayAbortRef = useRef<AbortController | null>(null)
 
   const loadMonth = useCallback(async () => {
+    monthAbortRef.current?.abort()
+    const controller = new AbortController()
+    monthAbortRef.current = controller
+    setLoadError('')
     try {
-      const res = await api.getCalendar(viewScope, month)
-      setDays(res.days)
-    } catch {
-      // keep cached
+      const res = await api.getCalendar(viewScope, month, controller.signal)
+      if (!controller.signal.aborted) {
+        setDays(res.days)
+      }
+    } catch (err) {
+      if (isAbortError(err)) return
+      setLoadError(err instanceof Error ? err.message : '加载日历数据失败')
     }
   }, [viewScope, month])
 
   const loadSelectedDay = useCallback(async () => {
+    dayAbortRef.current?.abort()
+    const controller = new AbortController()
+    dayAbortRef.current = controller
     setLoadingDay(true)
     try {
-      const res = await api.listTransactions({
-        view: viewScope,
-        startDate: selectedDate,
-        endDate: selectedDate,
-        limit: 100,
-      })
-      setDayTxs(res.transactions)
-    } catch {
-      // ignore
+      const res = await api.listTransactions(
+        {
+          view: viewScope,
+          startDate: selectedDate,
+          endDate: selectedDate,
+          limit: 200,
+        },
+        controller.signal,
+      )
+      if (!controller.signal.aborted) {
+        setDayTxs(res.transactions)
+      }
+    } catch (err) {
+      if (isAbortError(err)) return
+      setLoadError(err instanceof Error ? err.message : '加载当日明细失败')
     } finally {
-      setLoadingDay(false)
+      if (!controller.signal.aborted) {
+        setLoadingDay(false)
+      }
     }
   }, [viewScope, selectedDate])
 
   useEffect(() => {
-    loadMonth()
+    void loadMonth()
+    return () => monthAbortRef.current?.abort()
   }, [loadMonth, dataVersion])
 
   useEffect(() => {
-    loadSelectedDay()
+    void loadSelectedDay()
+    return () => dayAbortRef.current?.abort()
   }, [loadSelectedDay, dataVersion])
 
   const dayMap = useMemo(() => new Map(days.map((d) => [d.date, d])), [days])
@@ -81,13 +104,44 @@ export function CalendarPage() {
     const dt = new Date(yearNum, monthNum - 1 + delta, 1)
     const nextYm = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
     setMonth(nextYm)
-    setSelectedDate(`${nextYm}-01`)
+    setSelectedDate(nextYm === currentMonthISO() ? todayISO() : `${nextYm}-01`)
   }
 
   const today = todayISO()
 
   return (
     <>
+      {loadError && (
+        <div
+          className="card card-compact"
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: 'var(--danger-soft)',
+            color: 'var(--danger)',
+            borderColor: 'transparent',
+            fontSize: 13,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <AlertCircle size={15} /> {loadError}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={() => {
+              void loadMonth()
+              void loadSelectedDay()
+            }}
+          >
+            <RefreshCw size={13} /> 重试
+          </button>
+        </div>
+      )}
+
       <section className="card">
         <div className="section-header" style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

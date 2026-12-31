@@ -58,6 +58,12 @@ func SPAHandler() http.Handler {
 			}
 		}
 
+		// Never serve HTML for missing static assets (e.g. stale hashed JS/CSS chunks post-update)
+		if isStaticAssetPath(cleanPath) {
+			http.NotFound(w, r)
+			return
+		}
+
 		// SPA fallback: serve index.html for client-side routes
 		indexBytes, err := fs.ReadFile(sub, "index.html")
 		if err != nil {
@@ -69,4 +75,17 @@ func SPAHandler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(indexBytes)
 	})
+}
+
+func isStaticAssetPath(cleanPath string) bool {
+	if strings.HasPrefix(cleanPath, "assets/") {
+		return true
+	}
+	ext := strings.ToLower(path.Ext(cleanPath))
+	switch ext {
+	case ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".json", ".webmanifest":
+		return true
+	default:
+		return false
+	}
 }

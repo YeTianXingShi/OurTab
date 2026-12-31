@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { Calendar, Delete } from 'lucide-react'
 import { evaluateAmountExpression } from '../lib/format'
 import { formatShortDateLabel } from './CustomPickers'
@@ -141,6 +141,8 @@ export function AmountKeypad({
       longPressTimerRef.current = null
     }
   }
+
+  useEffect(() => cancelBackspaceHold, [])
 
   const handleBackspaceClick = () => {
     if (didLongPressRef.current) {

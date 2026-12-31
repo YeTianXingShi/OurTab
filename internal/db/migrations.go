@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS app_settings (
@@ -16,6 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
 	password_hash TEXT NOT NULL,
 	avatar TEXT NOT NULL DEFAULT '🍑',
 	cycle_start_day INTEGER NOT NULL DEFAULT 1,
+	token_version INTEGER NOT NULL DEFAULT 1,
 	created_at TEXT NOT NULL
 );
 
@@ -49,6 +53,17 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, occurred_on DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(occurred_on DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+CREATE INDEX IF NOT EXISTS idx_tx_image_path ON transactions(image_path) WHERE image_path != '';
+CREATE INDEX IF NOT EXISTS idx_tx_recurring_rule ON transactions(recurring_rule_id) WHERE recurring_rule_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tx_budget_lookup ON transactions(user_id, type, category_id, occurred_on);
+
+CREATE TABLE IF NOT EXISTS uploads (
+	filename TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_uploads_user ON uploads(user_id);
 
 CREATE TABLE IF NOT EXISTS budgets (
 	id TEXT PRIMARY KEY,
@@ -70,8 +85,11 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
 	day_of_month INTEGER NOT NULL CHECK(day_of_month BETWEEN 1 AND 31),
 	note TEXT NOT NULL DEFAULT '',
 	active INTEGER NOT NULL DEFAULT 1,
+	start_ym TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_recurring_user_active ON recurring_rules(user_id, active);
 
 CREATE TABLE IF NOT EXISTS recurring_occurrences (
 	id TEXT PRIMARY KEY,
@@ -82,6 +100,8 @@ CREATE TABLE IF NOT EXISTS recurring_occurrences (
 	acted_at TEXT NOT NULL,
 	UNIQUE(rule_id, period_ym)
 );
+
+CREATE INDEX IF NOT EXISTS idx_recurring_occ_tx ON recurring_occurrences(transaction_id) WHERE transaction_id IS NOT NULL;
 `
 
 type seedCategory struct {
@@ -119,9 +139,59 @@ var defaultCategories = []seedCategory{
 	{ID: "exp_other", Name: "其他", Type: "expense", Icon: "tag", Color: "#8B82A3", SortOrder: 16, IsSystem: 1},
 }
 
+func (s *Store) ensureColumn(table, column, alterDDL string) error {
+	rows, err := s.DB.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return fmt.Errorf("inspect table %s: %w", table, err)
+	}
+	defer rows.Close()
+
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return fmt.Errorf("scan table_info %s: %w", table, err)
+		}
+		if strings.EqualFold(name, column) {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate table_info %s: %w", table, err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := s.DB.Exec(alterDDL); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
 func (s *Store) migrate() error {
 	if _, err := s.DB.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
+	}
+
+	// Idempotent column migrations for existing deployments
+	if err := s.ensureColumn("users", "token_version", `ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("recurring_rules", "start_ym", `ALTER TABLE recurring_rules ADD COLUMN start_ym TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+
+	// Backfill uploads ownership table from existing transactions so legacy photos stay owned by their creator
+	if _, err := s.DB.Exec(`
+		INSERT OR IGNORE INTO uploads (filename, user_id, created_at)
+		SELECT image_path, user_id, created_at
+		FROM transactions
+		WHERE image_path != ''
+	`); err != nil {
+		return fmt.Errorf("backfill uploads ownership: %w", err)
 	}
 
 	// Upsert all preset system categories (16 expense + 3 income) so both new and existing

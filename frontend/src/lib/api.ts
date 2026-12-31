@@ -28,6 +28,18 @@ export class NetworkOfflineError extends Error {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === 'AbortError'
+    : err instanceof Error && err.name === 'AbortError'
+}
+
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
@@ -39,7 +51,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
       ...init,
     })
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) {
+      throw err
+    }
     throw new NetworkOfflineError()
   }
 
@@ -53,6 +68,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/') && unauthorizedHandler) {
+      unauthorizedHandler()
+    }
     const msg = typeof data.error === 'string' ? data.error : `请求失败 (${res.status})`
     throw new ApiError(msg, res.status)
   }
@@ -61,7 +79,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   // Auth
-  authStatus: () => request<AuthStatus>('/api/auth/status'),
+  authStatus: () => request<AuthStatus>('/api/auth/status', { cache: 'no-store' }),
   setup: (body: { username: string; displayName: string; password: string; avatar: string }) =>
     request<{ user: User; inviteCode: string }>('/api/auth/setup', {
       method: 'POST',
@@ -78,7 +96,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  me: () => request<{ user: User; partner: User | null; inviteCode: string }>('/api/me'),
+  me: () => request<{ user: User; partner: User | null; inviteCode: string }>('/api/me', { cache: 'no-store' }),
   updateProfile: (body: {
     displayName?: string
     avatar?: string
@@ -92,16 +110,20 @@ export const api = {
   listCategories: () => request<{ categories: Category[] }>('/api/categories'),
 
   // Transactions
-  listTransactions: (params: {
-    view: ViewScope
-    startDate?: string
-    endDate?: string
-    type?: TxType | ''
-    scope?: TxScope | ''
-    categoryId?: string
-    q?: string
-    limit?: number
-  }) => {
+  listTransactions: (
+    params: {
+      view: ViewScope
+      startDate?: string
+      endDate?: string
+      type?: TxType | ''
+      scope?: TxScope | ''
+      categoryId?: string
+      q?: string
+      limit?: number
+      offset?: number
+    },
+    signal?: AbortSignal,
+  ) => {
     const sp = new URLSearchParams()
     sp.set('view', params.view)
     if (params.startDate) sp.set('startDate', params.startDate)
@@ -111,7 +133,11 @@ export const api = {
     if (params.categoryId) sp.set('categoryId', params.categoryId)
     if (params.q) sp.set('q', params.q)
     if (params.limit) sp.set('limit', String(params.limit))
-    return request<{ transactions: Transaction[] }>(`/api/transactions?${sp.toString()}`)
+    if (params.offset && params.offset > 0) sp.set('offset', String(params.offset))
+    return request<{ transactions: Transaction[]; hasMore?: boolean; nextOffset?: number }>(
+      `/api/transactions?${sp.toString()}`,
+      { signal },
+    )
   },
   createTransaction: (body: {
     clientId?: string
@@ -155,10 +181,10 @@ export const api = {
   },
 
   // Budgets
-  getBudgetSummary: (view: ViewScope, date?: string) => {
+  getBudgetSummary: (view: ViewScope, date?: string, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ view })
     if (date) sp.set('date', date)
-    return request<BudgetSummary>(`/api/budgets/summary?${sp.toString()}`)
+    return request<BudgetSummary>(`/api/budgets/summary?${sp.toString()}`, { signal })
   },
   saveBudgets: (body: {
     totalBudgetCents: number
@@ -193,7 +219,8 @@ export const api = {
   ) => request<{ ok: boolean }>(`/api/recurring/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteRecurring: (id: string) =>
     request<{ deleted: boolean }>(`/api/recurring/${id}`, { method: 'DELETE' }),
-  listPendingRecurring: () => request<{ pending: PendingRecurringItem[] }>('/api/recurring/pending'),
+  listPendingRecurring: (signal?: AbortSignal) =>
+    request<{ pending: PendingRecurringItem[] }>('/api/recurring/pending', { signal }),
   confirmRecurring: (
     id: string,
     body: { periodYm: string; amountCents?: number; occurredOn?: string; note?: string; scope?: TxScope },
@@ -209,22 +236,23 @@ export const api = {
     }),
 
   // Stats & Calendar
-  getStats: (params: { view: ViewScope; period: 'month' | 'year'; date?: string }) => {
+  getStats: (params: { view: ViewScope; period: 'month' | 'year'; date?: string }, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ view: params.view, period: params.period })
     if (params.date) sp.set('date', params.date)
-    return request<StatsResponse>(`/api/stats?${sp.toString()}`)
+    return request<StatsResponse>(`/api/stats?${sp.toString()}`, { signal })
   },
-  getCalendar: (view: ViewScope, month: string) => {
+  getCalendar: (view: ViewScope, month: string, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ view, month })
     return request<{ month: string; viewScope: ViewScope; days: CalendarDaySummary[] }>(
       `/api/calendar?${sp.toString()}`,
+      { signal },
     )
   },
 
   // System update, health & client error reporting
-  health: () => request<{ status: string; version: string }>('/api/health'),
+  health: () => request<{ status: string; version: string }>('/api/health', { cache: 'no-store' }),
   checkUpdate: (force = false) =>
-    request<UpdateStatus>(`/api/system/update/check${force ? '?force=1' : ''}`),
+    request<UpdateStatus>(`/api/system/update/check${force ? '?force=1' : ''}`, { cache: 'no-store' }),
   applyUpdate: () =>
     request<{ updating: boolean; targetVersion: string }>('/api/system/update/apply', {
       method: 'POST',

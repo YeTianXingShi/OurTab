@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, Check, CheckCircle2, Plus, Sparkles, Trash2 } from 'lucide-react'
-import { api } from '../lib/api'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, Check, CheckCircle2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { api, isAbortError } from '../lib/api'
 import type { BudgetSummary } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
@@ -32,17 +32,29 @@ export function BudgetPage() {
   const [cycleStartDay, setCycleStartDay] = useState(1)
   const [catDrafts, setCatDrafts] = useState<DraftCatBudget[]>([])
   const [saving, setSaving] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const dirtyRef = useRef(false)
+  const abortRef = useRef<AbortController | null>(null)
 
   const expenseCategories = useMemo(
     () => categories.filter((c) => c.type === 'expense' && !c.isArchived),
     [categories],
   )
 
+  useEffect(() => {
+    dirtyRef.current = false
+  }, [viewScope])
+
   const loadSummary = useCallback(async () => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setLoadError('')
     try {
-      const res = await api.getBudgetSummary(viewScope)
+      const res = await api.getBudgetSummary(viewScope, undefined, controller.signal)
+      if (controller.signal.aborted) return
       setSummary(res)
-      if (viewScope === 'mine') {
+      if (viewScope === 'mine' && !dirtyRef.current) {
         setTotalYuan(res.totalBudgetCents > 0 ? centsToInput(res.totalBudgetCents) : '')
         setCycleStartDay(res.cycleStartDay || 1)
         setCatDrafts(
@@ -52,13 +64,15 @@ export function BudgetPage() {
           })),
         )
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (isAbortError(err)) return
+      setLoadError(err instanceof Error ? err.message : '加载预算数据失败')
     }
   }, [viewScope])
 
   useEffect(() => {
-    loadSummary()
+    void loadSummary()
+    return () => abortRef.current?.abort()
   }, [loadSummary, dataVersion])
 
   const totalBudgetCents = parseYuanToCents(totalYuan)
@@ -78,6 +92,7 @@ export function BudgetPage() {
       toast('所有支出分类都已设置子预算')
       return
     }
+    dirtyRef.current = true
     // Pre-fill remaining unallocated budget for effortless balancing
     const prefill = diffCents > 0 ? centsToInput(diffCents) : ''
     setCatDrafts((prev) => [...prev, { categoryId: next.id, yuan: prefill }])
@@ -85,6 +100,7 @@ export function BudgetPage() {
 
   const fillRemainingToOther = () => {
     if (diffCents <= 0) return
+    dirtyRef.current = true
     const otherCat = expenseCategories.find((c) => c.id === 'exp_other') || expenseCategories[expenseCategories.length - 1]
     const used = new Set(catDrafts.map((d) => d.categoryId))
     if (otherCat && !used.has(otherCat.id)) {
@@ -150,6 +166,7 @@ export function BudgetPage() {
         cycleStartDay,
         categoryBudgets: parsedCats,
       })
+      dirtyRef.current = false
       setSummary(updated)
       await refreshMe()
       bumpDataVersion()
@@ -165,6 +182,30 @@ export function BudgetPage() {
 
   return (
     <>
+      {loadError && (
+        <div
+          className="card card-compact"
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            background: 'var(--danger-soft)',
+            color: 'var(--danger)',
+            borderColor: 'transparent',
+            fontSize: 13,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <AlertCircle size={15} /> {loadError}
+          </span>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => void loadSummary()}>
+            <RefreshCw size={13} /> 重试
+          </button>
+        </div>
+      )}
+
       {summary && (
         <section className="card budget-hero">
           <div className="section-header" style={{ marginBottom: 8 }}>
@@ -260,11 +301,15 @@ export function BudgetPage() {
                 id="budget-total-input"
                 className="input num"
                 type="number"
+                inputMode="decimal"
                 min="0"
                 step="0.01"
                 placeholder="例如 5000"
                 value={totalYuan}
-                onChange={(e) => setTotalYuan(e.target.value)}
+                onChange={(e) => {
+                  dirtyRef.current = true
+                  setTotalYuan(e.target.value)
+                }}
               />
             </div>
 
@@ -277,7 +322,10 @@ export function BudgetPage() {
                 title="选择每月预算起始日"
                 subtitle="例如设置为发薪日 15 号，周期按每月 15 号至次月 14 号计算"
                 showNaturalMonthHint
-                onChange={setCycleStartDay}
+                onChange={(nextDay) => {
+                  dirtyRef.current = true
+                  setCycleStartDay(nextDay)
+                }}
               />
             </div>
           </div>
@@ -362,30 +410,36 @@ export function BudgetPage() {
                         categories={expenseCategories}
                         disabledIds={usedByOthers}
                         title="选择子预算分类"
-                        onChange={(nextId) =>
+                        onChange={(nextId) => {
+                          dirtyRef.current = true
                           setCatDrafts((prev) =>
                             prev.map((item, i) => (i === idx ? { ...item, categoryId: nextId } : item)),
                           )
-                        }
+                        }}
                       />
                       <input
                         className="input num"
                         type="number"
+                        inputMode="decimal"
                         min="0"
                         step="0.01"
                         placeholder="金额（元）"
                         value={draft.yuan}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          dirtyRef.current = true
                           setCatDrafts((prev) =>
                             prev.map((item, i) => (i === idx ? { ...item, yuan: e.target.value } : item)),
                           )
-                        }
+                        }}
                       />
                       <button
                         type="button"
                         className="btn-ghost"
                         aria-label="删除该项"
-                        onClick={() => setCatDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                        onClick={() => {
+                          dirtyRef.current = true
+                          setCatDrafts((prev) => prev.filter((_, i) => i !== idx))
+                        }}
                       >
                         <Trash2 size={16} style={{ color: 'var(--danger)' }} />
                       </button>

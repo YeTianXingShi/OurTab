@@ -1,10 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { api, NetworkOfflineError } from '../lib/api'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { api, ApiError, NetworkOfflineError } from '../lib/api'
 import {
   enqueueOfflineTransaction,
   listOfflineTransactions,
   type QueuedTransaction,
   removeOfflineTransaction,
+  updateOfflineTransaction,
 } from '../lib/offlineQueue'
 import type { Category, NavTab, Transaction, UpdateStatus, ViewScope } from '../types'
 import { installGlobalErrorHandlers, reportClientError } from '../lib/errorReporter'
@@ -41,7 +42,9 @@ interface AppContextValue {
   isOnline: boolean
   pendingOffline: QueuedTransaction[]
   syncingOffline: boolean
-  syncOfflineQueue: () => Promise<void>
+  syncOfflineQueue: (includeFailed?: boolean) => Promise<void>
+  retryOfflineItem: (clientId: string) => Promise<void>
+  discardOfflineItem: (clientId: string) => Promise<void>
   queueOfflineTx: (tx: QueuedTransaction) => Promise<void>
   dataVersion: number
   bumpDataVersion: () => void
@@ -95,6 +98,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
   const toastIdRef = useRef(1)
   const syncingRef = useRef(false)
+  const lastForegroundRefreshRef = useRef(0)
 
   const toast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
     const id = toastIdRef.current++
@@ -108,29 +112,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDataVersion((v) => v + 1)
   }, [])
 
-  const setTheme = useCallback((t: ThemeMode) => {
-    setThemeState(t)
-    localStorage.setItem('ourtab_theme', t)
-    setSunInfo(getChengduSunInfo())
+  const updateSunIfChanged = useCallback(() => {
+    const next = getChengduSunInfo()
+    setSunInfo((prev) => {
+      if (
+        prev.isDaytime === next.isDaytime &&
+        prev.sunriseLabel === next.sunriseLabel &&
+        prev.sunsetLabel === next.sunsetLabel
+      ) {
+        return prev
+      }
+      return next
+    })
   }, [])
+
+  const setTheme = useCallback(
+    (t: ThemeMode) => {
+      setThemeState(t)
+      localStorage.setItem('ourtab_theme', t)
+      updateSunIfChanged()
+    },
+    [updateSunIfChanged],
+  )
 
   const resolvedTheme: 'light' | 'dark' =
     theme === 'auto' ? (sunInfo.isDaytime ? 'light' : 'dark') : theme
 
-  // Re-evaluate Chengdu sunrise/sunset every minute and whenever returning to foreground
+  // Re-evaluate Chengdu sunrise/sunset every minute without re-rendering when unchanged
   useEffect(() => {
-    const updateSun = () => setSunInfo(getChengduSunInfo())
-    updateSun()
-    const timer = window.setInterval(updateSun, 60_000)
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') updateSun()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
+    updateSunIfChanged()
+    const timer = window.setInterval(updateSunIfChanged, 60_000)
     return () => {
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
+  }, [updateSunIfChanged])
 
   // Apply resolved theme deterministically across all browsers (including Samsung Internet)
   useEffect(() => {
@@ -157,11 +172,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const promptInstallPWA = useCallback(async () => {
     if (!installPromptEvent) return
-    await installPromptEvent.prompt()
-    const choice = await installPromptEvent.userChoice
-    if (choice.outcome === 'accepted') {
+    try {
+      await installPromptEvent.prompt()
+      const choice = await installPromptEvent.userChoice
+      if (choice.outcome === 'accepted') {
+        toast('已开始安装 OurTab 独立应用到主屏幕')
+      }
+    } catch {
+      // ignore already-consumed prompt errors
+    } finally {
+      // BeforeInstallPromptEvent can only be prompted once regardless of outcome
       clearDeferredInstallPrompt()
-      toast('已开始安装 OurTab 独立应用到主屏幕')
+      setInstallPromptEvent(null)
     }
   }, [installPromptEvent, toast])
 
@@ -203,54 +225,128 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  const syncOfflineQueue = useCallback(async () => {
-    if (!user || syncingRef.current) return
-    const items = await listOfflineTransactions()
-    if (items.length === 0) {
-      setPendingOffline([])
-      return
-    }
-    syncingRef.current = true
-    setSyncingOffline(true)
-    let syncedCount = 0
-    try {
-      for (const item of items) {
-        if (item.userId !== user.id) continue
-        try {
-          let imagePath = ''
-          if (item.imageBlob) {
-            const up = await api.uploadImage(item.imageBlob)
-            imagePath = up.filename
+  const syncOfflineQueue = useCallback(
+    async (includeFailed = false) => {
+      if (!user || syncingRef.current) return
+      const items = await listOfflineTransactions()
+      if (items.length === 0) {
+        setPendingOffline([])
+        return
+      }
+      syncingRef.current = true
+      setSyncingOffline(true)
+      let syncedCount = 0
+      let permanentFailCount = 0
+      try {
+        for (const item of items) {
+          if (item.userId !== user.id) continue
+          if (item.failedPermanent && !includeFailed) continue
+          try {
+            let imagePath = item.uploadedImagePath || ''
+            if (!imagePath && item.imageBlob) {
+              const up = await api.uploadImage(item.imageBlob)
+              imagePath = up.filename
+              // Persist uploadedImagePath immediately so a mid-sync disconnect never re-uploads a duplicate image
+              await updateOfflineTransaction({
+                ...item,
+                uploadedImagePath: imagePath,
+                lastError: undefined,
+                failedPermanent: false,
+              })
+            }
+            await api.createTransaction({
+              clientId: item.clientId,
+              type: item.type,
+              amountCents: item.amountCents,
+              categoryId: item.categoryId,
+              scope: item.scope,
+              occurredOn: item.occurredOn,
+              note: item.note,
+              imagePath,
+            })
+            await removeOfflineTransaction(item.clientId)
+            syncedCount++
+          } catch (err) {
+            if (err instanceof NetworkOfflineError) {
+              break
+            }
+            if (err instanceof ApiError && err.status === 401) {
+              break
+            }
+            const errMsg = err instanceof Error ? err.message : '同步失败'
+            const isPermanent = err instanceof ApiError && err.status >= 400 && err.status < 500
+            await updateOfflineTransaction({
+              ...item,
+              lastError: errMsg,
+              failedPermanent: isPermanent,
+            })
+            if (isPermanent) {
+              permanentFailCount++
+            }
+            reportClientError('pwa_sync', err, 'syncOfflineQueue')
           }
-          await api.createTransaction({
-            clientId: item.clientId,
-            type: item.type,
-            amountCents: item.amountCents,
-            categoryId: item.categoryId,
-            scope: item.scope,
-            occurredOn: item.occurredOn,
-            note: item.note,
-            imagePath,
-          })
-          await removeOfflineTransaction(item.clientId)
-          syncedCount++
-        } catch (err) {
-          if (err instanceof NetworkOfflineError) {
-            break
-          }
-          reportClientError('pwa_sync', err, 'syncOfflineQueue')
+        }
+      } finally {
+        syncingRef.current = false
+        setSyncingOffline(false)
+        await reloadOfflineQueue()
+        if (syncedCount > 0) {
+          bumpDataVersion()
+          toast(`已自动同步 ${syncedCount} 笔离线账单`)
+        } else if (permanentFailCount > 0) {
+          toast(`有 ${permanentFailCount} 笔离线账单同步失败，请在顶部提示中查看`, 'error')
         }
       }
-    } finally {
-      syncingRef.current = false
-      setSyncingOffline(false)
+    },
+    [user, reloadOfflineQueue, bumpDataVersion, toast],
+  )
+
+  const retryOfflineItem = useCallback(
+    async (clientId: string) => {
+      const items = await listOfflineTransactions()
+      const target = items.find((item) => item.clientId === clientId)
+      if (!target) return
+      await updateOfflineTransaction({
+        ...target,
+        failedPermanent: false,
+        lastError: undefined,
+      })
       await reloadOfflineQueue()
-      if (syncedCount > 0) {
-        bumpDataVersion()
-        toast(`已自动同步 ${syncedCount} 笔离线账单`)
+      await syncOfflineQueue(true)
+    },
+    [reloadOfflineQueue, syncOfflineQueue],
+  )
+
+  const discardOfflineItem = useCallback(
+    async (clientId: string) => {
+      await removeOfflineTransaction(clientId)
+      await reloadOfflineQueue()
+      bumpDataVersion()
+      toast('已放弃该笔待同步账单')
+    },
+    [reloadOfflineQueue, bumpDataVersion, toast],
+  )
+
+  // When returning to foreground in PWA/browser, re-check sun times, refresh partner/own data, and retry offline sync
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      updateSunIfChanged()
+      if (!user) return
+      const now = Date.now()
+      if (now - lastForegroundRefreshRef.current > 15_000) {
+        lastForegroundRefreshRef.current = now
+        if (navigator.onLine) {
+          bumpDataVersion()
+          void syncOfflineQueue(false)
+        }
       }
     }
-  }, [user, reloadOfflineQueue, bumpDataVersion, toast])
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [user, updateSunIfChanged, bumpDataVersion, syncOfflineQueue])
 
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -294,7 +390,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     reloadOfflineQueue()
     const onOnline = () => {
       setIsOnline(true)
-      syncOfflineQueue()
+      void syncOfflineQueue(false)
     }
     const onOffline = () => setIsOnline(false)
     window.addEventListener('online', onOnline)
@@ -307,7 +403,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (user && isOnline) {
-      syncOfflineQueue()
+      void syncOfflineQueue(false)
     }
   }, [user, isOnline, syncOfflineQueue])
 
@@ -347,44 +443,83 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     })
   }, [])
 
+  const contextValue = useMemo<AppContextValue>(
+    () => ({
+      tab,
+      setTab,
+      viewScope,
+      setViewScope,
+      categories,
+      refreshCategories,
+      theme,
+      resolvedTheme,
+      sunInfo,
+      setTheme,
+      isOnline,
+      pendingOffline,
+      syncingOffline,
+      syncOfflineQueue,
+      retryOfflineItem,
+      discardOfflineItem,
+      queueOfflineTx,
+      dataVersion,
+      bumpDataVersion,
+      toast,
+      openCreateSheet,
+      openEditSheet,
+      sheetOpen,
+      sheetDefaultDate,
+      editingTx,
+      closeSheet,
+      lightboxUrl,
+      setLightboxUrl,
+      updateStatus,
+      checkingUpdate,
+      refreshUpdateStatus,
+      canInstallPWA: Boolean(installPromptEvent),
+      isStandalone,
+      promptInstallPWA,
+      confirmDialog,
+    }),
+    [
+      tab,
+      setTab,
+      viewScope,
+      categories,
+      refreshCategories,
+      theme,
+      resolvedTheme,
+      sunInfo,
+      setTheme,
+      isOnline,
+      pendingOffline,
+      syncingOffline,
+      syncOfflineQueue,
+      retryOfflineItem,
+      discardOfflineItem,
+      queueOfflineTx,
+      dataVersion,
+      bumpDataVersion,
+      toast,
+      openCreateSheet,
+      openEditSheet,
+      sheetOpen,
+      sheetDefaultDate,
+      editingTx,
+      closeSheet,
+      lightboxUrl,
+      updateStatus,
+      checkingUpdate,
+      refreshUpdateStatus,
+      installPromptEvent,
+      isStandalone,
+      promptInstallPWA,
+      confirmDialog,
+    ],
+  )
+
   return (
-    <AppContext.Provider
-      value={{
-        tab,
-        setTab,
-        viewScope,
-        setViewScope,
-        categories,
-        refreshCategories,
-        theme,
-        resolvedTheme,
-        sunInfo,
-        setTheme,
-        isOnline,
-        pendingOffline,
-        syncingOffline,
-        syncOfflineQueue,
-        queueOfflineTx,
-        dataVersion,
-        bumpDataVersion,
-        toast,
-        openCreateSheet,
-        openEditSheet,
-        sheetOpen,
-        sheetDefaultDate,
-        editingTx,
-        closeSheet,
-        lightboxUrl,
-        setLightboxUrl,
-        updateStatus,
-        checkingUpdate,
-        refreshUpdateStatus,
-        canInstallPWA: Boolean(installPromptEvent),
-        isStandalone,
-        promptInstallPWA,
-        confirmDialog,
-      }}
-    >
+    <AppContext.Provider value={contextValue}>
       {children}
       <ConfirmModal options={confirmState?.options || null} onResolve={handleConfirmResolve} />
       <div className="toast-stack" aria-live="polite">
