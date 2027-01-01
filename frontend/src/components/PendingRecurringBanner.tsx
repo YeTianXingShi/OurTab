@@ -130,79 +130,69 @@ export function PendingRecurringBanner({ items }: Props) {
 
   return (
     <section className="card card-compact" aria-label="待确认固定账单">
-      <div className="section-header" style={{ marginBottom: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <CalendarClock size={17} style={{ color: 'var(--primary)' }} />
-          <h2 className="section-title" style={{ fontSize: 15 }}>
-            待确认周期账单 ({items.length})
+      <div className="rec-card-header" style={{ marginBottom: 12 }}>
+        <div className="rec-card-header-top">
+          <h2 className="section-title" style={{ fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <CalendarClock size={17} style={{ color: 'var(--primary)' }} />
+            待确认周期账单
+            <span className="rec-count-badge num">{items.length}</span>
           </h2>
         </div>
         <span className="section-subtitle">需手动确认才会入账扣预算</span>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="rec-rule-list">
         {items.map((item) => {
           const key = itemKey(item)
           const dueDate = itemDueDate(item)
           const isEditing = editingKey === key
           const isBusy = busyKey === key
           const freqLabel = formatRecurringFrequencyLabel(item.rule)
+          const catColor = item.rule.categoryColor || '#7C5CDB'
           return (
-            <div
-              key={key}
-              style={{
-                padding: '12px 14px',
-                borderRadius: 14,
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 10,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div key={key} className="pending-rec-card">
+              <div className="rec-rule-top">
+                <div className="rec-rule-identity">
                   <div
                     className="cat-badge"
                     style={{
-                      width: 36,
-                      height: 36,
-                      backgroundColor: `${item.rule.categoryColor || '#7C5CDB'}1F`,
+                      width: 38,
+                      height: 38,
+                      backgroundColor: `${catColor}1F`,
                     }}
                   >
-                    <CategoryIcon name={item.rule.categoryIcon} size={17} color={item.rule.categoryColor} />
+                    <CategoryIcon name={item.rule.categoryIcon} size={17} color={catColor} />
                   </div>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 600, fontSize: 14 }}>{item.rule.title}</span>
+                  <div className="rec-rule-heading">
+                    <div className="rec-rule-title-row">
+                      <span className="rec-rule-title" style={{ fontSize: 14.5 }}>
+                        {item.rule.title}
+                      </span>
                       <span className={`pill ${item.rule.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
                         {item.rule.scope === 'shared' ? '公共' : '个人'}
                       </span>
                       {renderStatusPill(item)}
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      {item.rule.categoryName} · {freqLabel} · 到期日 {dueDate}
+                    <div className="rec-rule-sub num">
+                      {item.rule.categoryName} · 到期日 {dueDate}
                     </div>
                   </div>
                 </div>
-                <div
-                  className="num"
-                  style={{
-                    fontWeight: 700,
-                    fontSize: 15,
-                    color: item.rule.type === 'income' ? 'var(--income)' : 'var(--text)',
-                  }}
-                >
-                  {item.rule.type === 'income' ? '+' : '-'}
-                  {formatMoney(item.rule.amountCents)}
+                <div className="rec-rule-figure">
+                  <div className={`rec-rule-amount num ${item.rule.type}`}>
+                    {item.rule.type === 'income' ? '+' : '-'}
+                    {formatMoney(item.rule.amountCents)}
+                  </div>
+                  <div className="rec-rule-freq">{freqLabel}</div>
                 </div>
               </div>
 
               {isEditing ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
                     <input
                       className="input num"
+                      style={{ background: 'var(--surface)' }}
                       type="number"
                       inputMode="decimal"
                       step="0.01"
@@ -225,6 +215,7 @@ export function PendingRecurringBanner({ items }: Props) {
                     </button>
                     <input
                       className="input"
+                      style={{ background: 'var(--surface)' }}
                       type="text"
                       placeholder="备注"
                       value={noteInput}
@@ -245,7 +236,7 @@ export function PendingRecurringBanner({ items }: Props) {
                   </div>
                 </div>
               ) : (
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <div className="pending-rec-actions">
                   <button
                     className="btn btn-sm btn-ghost"
                     disabled={isBusy}

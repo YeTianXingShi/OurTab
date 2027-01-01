@@ -8,6 +8,9 @@ import {
   Lock,
   LogOut,
   Moon,
+  PauseCircle,
+  Pencil,
+  PlayCircle,
   Plus,
   RefreshCw,
   Sun,
@@ -15,6 +18,7 @@ import {
   Trash2,
   User as UserIcon,
   Users,
+  X,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import type { RecurringFrequency, RecurringRule, TxScope, TxType } from '../types'
@@ -143,6 +147,17 @@ export function SettingsPage() {
       setRecCatId(recAvailableCats[0].id)
     }
   }, [recAvailableCats, recCatId])
+
+  useEffect(() => {
+    if (!recFormOpen || startDatePickerOpen || endDatePickerOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setRecFormOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [recFormOpen, startDatePickerOpen, endDatePickerOpen])
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -476,385 +491,537 @@ export function SettingsPage() {
 
       {/* 2. Recurring Bills Manager */}
       <section className="card">
-        <div className="section-header">
-          <div>
+        <div className="rec-card-header">
+          <div className="rec-card-header-top">
             <h2 className="section-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <CalendarClock size={17} style={{ color: 'var(--primary)' }} />
               我的固定周期账单
+              {rules.length > 0 && <span className="rec-count-badge num">{rules.length}</span>}
             </h2>
-            <div className="section-subtitle">支持按天/周/月/年与提前提醒，到期在首页待确认，绝不自动扣预算</div>
+            <button id="add-recurring-btn" type="button" className="rec-add-btn" onClick={openNewRule}>
+              <Plus size={14} /> 新增规则
+            </button>
           </div>
-          <button id="add-recurring-btn" className="btn btn-secondary btn-sm" onClick={openNewRule}>
-            <Plus size={14} /> 新增规则
-          </button>
+          <div className="section-subtitle">
+            支持按天/周/月/年与提前提醒，到期在首页待确认，绝不自动扣预算
+          </div>
         </div>
 
-        {recFormOpen && (
-          <form
-            onSubmit={handleSaveRule}
-            style={{
-              padding: 14,
-              borderRadius: 14,
-              background: 'var(--bg)',
-              border: '1px solid var(--border-strong)',
-              marginBottom: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 14 }}>{editingRule ? '编辑周期账单' : '新增固定周期账单'}</strong>
-              <div className="segmented">
-                <button
-                  type="button"
-                  className={`segmented-btn ${recType === 'expense' ? 'active' : ''}`}
-                  onClick={() => setRecType('expense')}
-                >
-                  支出
-                </button>
-                <button
-                  type="button"
-                  className={`segmented-btn ${recType === 'income' ? 'active' : ''}`}
-                  onClick={() => setRecType('income')}
-                >
-                  收入
-                </button>
-              </div>
-            </div>
-
-            {/* Basic info */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
-              <input
-                className="input"
-                placeholder="名称，如 房租 / 年费会员"
-                value={recTitle}
-                onChange={(e) => setRecTitle(e.target.value)}
-                required
-              />
-              <input
-                className="input num"
-                type="number"
-                inputMode="decimal"
-                step="0.01"
-                placeholder="默认金额（元）"
-                value={recYuan}
-                onChange={(e) => setRecYuan(e.target.value)}
-                required
-              />
-              <CategoryPicker
-                value={recCatId}
-                categories={recAvailableCats}
-                title={recType === 'expense' ? '选择支出分类' : '选择收入来源'}
-                onChange={setRecCatId}
-              />
-              <div
-                className="segmented"
-                style={{ width: '100%', justifyContent: 'space-between' }}
-                role="radiogroup"
-                aria-label="周期账单归属"
-              >
-                <button
-                  type="button"
-                  className={`segmented-btn ${recScope === 'personal' ? 'active' : ''}`}
-                  style={{ flex: 1, justifyContent: 'center' }}
-                  onClick={() => setRecScope('personal')}
-                >
-                  <UserIcon size={13} /> 个人
-                </button>
-                <button
-                  type="button"
-                  className={`segmented-btn ${recScope === 'shared' ? 'active' : ''}`}
-                  style={{ flex: 1, justifyContent: 'center' }}
-                  onClick={() => setRecScope('shared')}
-                >
-                  <Users size={13} /> 公共
-                </button>
-              </div>
-            </div>
-
-            {/* Recurrence frequency & anchor date */}
-            <div className="rec-section-block">
-              <div className="rec-block-label">
-                <span>重复周期</span>
-                <span style={{ color: 'var(--primary)' }}>
-                  {formatRecurringFrequencyLabel({
-                    frequency: recFreq,
-                    interval: parsedRecInterval,
-                    startDate: recStartDate,
-                    dayOfMonth: Number(recStartDate.slice(8, 10)) || 1,
-                  })}
-                </span>
-              </div>
-
-              <div className="rec-chip-row">
-                {RECURRING_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={`rec-chip ${activePresetId === preset.id ? 'active' : ''}`}
-                    onClick={() => {
-                      setRecFreq(preset.frequency)
-                      setRecInterval(String(preset.interval))
-                      setRecCustomCycle(false)
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className={`rec-chip ${activePresetId === 'custom' ? 'active' : ''}`}
-                  onClick={() => setRecCustomCycle(true)}
-                >
-                  自定义
-                </button>
-              </div>
-
-              {activePresetId === 'custom' && (
-                <div className="rec-inline-stepper" style={{ marginTop: 2 }}>
-                  <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>每</span>
-                  <input
-                    className="input num rec-interval-input"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={currentUnitMeta.maxInterval}
-                    value={recInterval}
-                    onChange={(e) => setRecInterval(e.target.value)}
-                    aria-label="重复间隔数字"
-                  />
-                  <div className="segmented" role="radiogroup" aria-label="重复周期单位">
-                    {FREQUENCY_UNITS.map((u) => (
-                      <button
-                        key={u.value}
-                        type="button"
-                        className={`segmented-btn ${recFreq === u.value ? 'active' : ''}`}
-                        onClick={() => {
-                          setRecFreq(u.value)
-                          const cur = parseInt(recInterval, 10)
-                          if (Number.isFinite(cur) && cur > u.maxInterval) {
-                            setRecInterval(String(u.maxInterval))
-                          }
-                        }}
-                      >
-                        {u.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginTop: 4 }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>首次 / 下次到期日</span>
-                  <button
-                    type="button"
-                    className="picker-trigger"
-                    onClick={() => setStartDatePickerOpen(true)}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                      <Calendar size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                      <span className="picker-trigger-text num">
-                        {recStartDate}
-                        {recFreq === 'week' && recStartDate ? ` (${getWeekdayLabel(recStartDate)})` : ''}
-                      </span>
-                    </span>
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>结束条件</span>
-                  <div className="segmented" style={{ width: '100%' }}>
-                    <button
-                      type="button"
-                      className={`segmented-btn ${!recHasEnd ? 'active' : ''}`}
-                      style={{ flex: 1, justifyContent: 'center' }}
-                      onClick={() => {
-                        setRecHasEnd(false)
-                        setRecEndDate('')
-                      }}
-                    >
-                      永不结束
-                    </button>
-                    <button
-                      type="button"
-                      className={`segmented-btn ${recHasEnd ? 'active' : ''}`}
-                      style={{ flex: 1, justifyContent: 'center' }}
-                      onClick={() => {
-                        setRecHasEnd(true)
-                        if (!recEndDate) {
-                          setRecEndDate(addMonthsISO(recStartDate || todayISO(), 12))
-                        }
-                      }}
-                    >
-                      指定截止日
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {recHasEnd && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>截止日期（含当日）</span>
-                  <button
-                    type="button"
-                    className="picker-trigger"
-                    onClick={() => setEndDatePickerOpen(true)}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                      <Calendar size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                      <span className="picker-trigger-text num">{recEndDate || '请选择截止日期'}</span>
-                    </span>
-                  </button>
-                  {recEndDateInvalid && (
-                    <span style={{ fontSize: 12, color: 'var(--danger)' }}>截止日期不能早于首次到期日</span>
-                  )}
-                </div>
-              )}
-
-              {/* Advance reminder */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Bell size={12} /> 提前提醒（首页提前出现待确认）
-                </span>
-                <div className="rec-inline-stepper">
-                  <div className="rec-chip-row">
-                    {ADVANCE_DAY_PRESETS.map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        className={`rec-chip ${parsedRecAdvance === d && recAdvanceDays === String(d) ? 'active' : ''}`}
-                        onClick={() => setRecAdvanceDays(String(d))}
-                      >
-                        {d === 0 ? '到期当天' : `提前 ${d} 天`}
-                      </button>
-                    ))}
-                  </div>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>自定义</span>
-                    <input
-                      className="input num"
-                      style={{ width: 62, textAlign: 'center', padding: '5px 6px', fontSize: 13 }}
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      max={30}
-                      value={recAdvanceDays}
-                      onChange={(e) => setRecAdvanceDays(e.target.value)}
-                      aria-label="提前提醒天数"
-                    />
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>天</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Live next occurrences preview */}
-            {recPreviewDates.length > 0 && (
-              <div className="rec-preview-box">
-                <div style={{ fontWeight: 600, fontSize: 12, color: 'var(--primary)' }}>
-                  接下来 {recPreviewDates.length} 次到期预览
-                  {parsedRecAdvance > 0 ? `（均提前 ${parsedRecAdvance} 天在首页提醒）` : ''}
-                </div>
-                <div className="rec-preview-dates">
-                  {recPreviewDates.map((item) => (
-                    <span key={item.dueDate} className="rec-preview-pill num">
-                      {item.dueDate}
-                      {parsedRecAdvance > 0 ? ` · ${item.remindDate.slice(5)}提醒` : ''}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <input
-              className="input"
-              placeholder="备注（可选，默认使用账单名称）"
-              value={recNote}
-              onChange={(e) => setRecNote(e.target.value)}
-            />
-
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRecFormOpen(false)}>
-                取消
-              </button>
-              <button type="submit" className="btn btn-sm btn-primary" disabled={recEndDateInvalid}>
-                保存规则
-              </button>
-            </div>
-          </form>
-        )}
-
         {rules.length === 0 ? (
-          <div style={{ fontSize: 13.5, color: 'var(--text-muted)', padding: '8px 0' }}>
-            暂无固定周期账单，可添加季付房租、年费会员或每月发薪提醒
+          <div className="rec-empty-state">
+            <div className="rec-empty-icon">
+              <CalendarClock size={20} />
+            </div>
+            <div className="rec-empty-title">还没有固定周期账单</div>
+            <div className="rec-empty-desc">
+              可添加季付房租、年费会员或每月发薪提醒，到期在首页一键确认入账
+            </div>
           </div>
         ) : (
-          <div className="tx-group-card">
-            {rules.map((r) => (
-              <div key={r.id} className="tx-row" style={{ opacity: r.active && !r.ended ? 1 : 0.58 }}>
-                <div className="cat-badge" style={{ backgroundColor: `${r.categoryColor || '#D97757'}1E` }}>
-                  <CategoryIcon name={r.categoryIcon} size={18} color={r.categoryColor} />
-                </div>
-                <div className="tx-main">
-                  <div className="tx-title-line">
-                    <span className="tx-cat-name">{r.title}</span>
-                    <span className="pill pill-personal">{formatRecurringFrequencyLabel(r)}</span>
-                    <span className={`pill ${r.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
-                      {r.scope === 'shared' ? '公共' : '个人'}
+          <div className="rec-rule-list">
+            {rules.map((r) => {
+              const isMuted = !r.active || r.ended
+              const catColor = r.categoryColor || '#7C5CDB'
+              const subNote = r.note && r.note !== r.title ? ` · ${r.note}` : ''
+              return (
+                <div key={r.id} className={`rec-rule-card ${isMuted ? 'is-muted' : ''}`}>
+                  <div className="rec-rule-top">
+                    <div className="rec-rule-identity">
+                      <div className="cat-badge" style={{ backgroundColor: `${catColor}1F` }}>
+                        <CategoryIcon name={r.categoryIcon} size={18} color={catColor} />
+                      </div>
+                      <div className="rec-rule-heading">
+                        <div className="rec-rule-title-row">
+                          <span className="rec-rule-title">{r.title}</span>
+                          <span className={`pill ${r.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
+                            {r.scope === 'shared' ? '公共' : '个人'}
+                          </span>
+                          {r.ended ? (
+                            <span
+                              className="pill"
+                              style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                            >
+                              已结束
+                            </span>
+                          ) : !r.active ? (
+                            <span
+                              className="pill"
+                              style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
+                            >
+                              已暂停
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="rec-rule-sub">
+                          {r.categoryName || '未分类'}
+                          {subNote}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rec-rule-figure">
+                      <div className={`rec-rule-amount num ${r.type}`}>
+                        {r.type === 'income' ? '+' : '-'}
+                        {formatMoney(r.amountCents)}
+                      </div>
+                      <div className="rec-rule-freq">{formatRecurringFrequencyLabel(r)}</div>
+                    </div>
+                  </div>
+
+                  <div className="rec-rule-meta">
+                    <span className="rec-meta-due num">
+                      <Calendar size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                      {r.ended ? (
+                        r.endDate ? (
+                          <span>
+                            已于 <strong>{r.endDate}</strong> 结束
+                          </span>
+                        ) : (
+                          <span>规则已结束</span>
+                        )
+                      ) : r.nextDueDate ? (
+                        <span>
+                          下次到期 <strong>{r.nextDueDate}</strong>
+                          {r.endDate ? ` · 至 ${r.endDate}` : ''}
+                        </span>
+                      ) : (
+                        <span>
+                          起始日 <strong>{r.startDate}</strong>
+                        </span>
+                      )}
                     </span>
-                    {r.advanceDays > 0 && (
-                      <span
-                        className="pill"
-                        style={{ background: 'var(--primary-soft)', color: 'var(--primary)' }}
-                      >
-                        提前 {r.advanceDays} 天
-                      </span>
-                    )}
-                    {r.ended ? (
-                      <span
-                        className="pill"
-                        style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
-                      >
-                        已结束
-                      </span>
-                    ) : !r.active ? (
-                      <span
-                        className="pill"
-                        style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
-                      >
-                        已暂停
-                      </span>
-                    ) : null}
+
+                    {!r.ended &&
+                      (r.advanceDays > 0 ? (
+                        <span className="rec-meta-remind">
+                          <Bell size={11} /> 提前 {r.advanceDays} 天
+                        </span>
+                      ) : (
+                        <span className="rec-meta-remind subtle">到期当天提醒</span>
+                      ))}
                   </div>
-                  <div className="tx-note num">
-                    {r.categoryName} · {r.type === 'income' ? '+' : '-'}
-                    {formatMoney(r.amountCents)}
-                    {r.ended
-                      ? r.endDate
-                        ? ` · 已于 ${r.endDate} 结束`
-                        : ' · 已结束'
-                      : r.nextDueDate
-                        ? ` · 下次 ${r.nextDueDate}${r.endDate ? `（至 ${r.endDate}）` : ''}`
-                        : ''}
+
+                  <div className="rec-rule-actions">
+                    <div>
+                      {!r.ended ? (
+                        <button
+                          type="button"
+                          className={`rec-action-btn ${!r.active ? 'primary-tint' : ''}`}
+                          onClick={() => toggleRuleActive(r)}
+                        >
+                          {r.active ? (
+                            <>
+                              <PauseCircle size={14} /> 暂停
+                            </>
+                          ) : (
+                            <>
+                              <PlayCircle size={14} /> 恢复启用
+                            </>
+                          )}
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>规则已到期</span>
+                      )}
+                    </div>
+                    <div className="rec-rule-actions-right">
+                      <button
+                        type="button"
+                        className="rec-action-btn subtle-filled"
+                        onClick={() => openEditRule(r)}
+                      >
+                        <Pencil size={13} /> 编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="rec-action-btn danger"
+                        onClick={() => deleteRule(r)}
+                        aria-label="删除"
+                      >
+                        <Trash2 size={13} /> 删除
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                  {!r.ended && (
-                    <button className="btn btn-sm btn-ghost" onClick={() => toggleRuleActive(r)}>
-                      {r.active ? '暂停' : '启用'}
-                    </button>
-                  )}
-                  <button className="btn btn-sm btn-secondary" onClick={() => openEditRule(r)}>
-                    编辑
-                  </button>
-                  <button className="btn btn-sm btn-ghost" onClick={() => deleteRule(r)} aria-label="删除">
-                    <Trash2 size={15} style={{ color: 'var(--danger)' }} />
-                  </button>
+              )
+            })}
+          </div>
+        )}
+
+        {recFormOpen && (
+          <div className="modal-backdrop" onClick={() => setRecFormOpen(false)} role="presentation">
+            <div
+              className="sheet-panel rec-sheet-panel"
+              role="dialog"
+              aria-modal="true"
+              aria-label={editingRule ? '编辑周期账单' : '新增固定周期账单'}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="picker-handle" aria-hidden="true" />
+              <div className="rec-sheet-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <CalendarClock size={17} style={{ color: 'var(--primary)' }} />
+                  <strong style={{ fontSize: 15.5 }}>
+                    {editingRule ? '编辑周期账单' : '新增固定周期账单'}
+                  </strong>
                 </div>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => setRecFormOpen(false)}
+                  aria-label="关闭"
+                >
+                  <X size={18} />
+                </button>
               </div>
-            ))}
+
+              <form
+                onSubmit={handleSaveRule}
+                style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 }}
+              >
+                <div className="rec-sheet-body">
+                  {/* Type & Scope */}
+                  <div className="rec-form-grid">
+                    <div className="field">
+                      <span className="field-label">收支类型</span>
+                      <div className="segmented" style={{ width: '100%' }} role="radiogroup" aria-label="收支类型">
+                        <button
+                          type="button"
+                          className={`segmented-btn ${recType === 'expense' ? 'active' : ''}`}
+                          style={{ flex: 1, justifyContent: 'center' }}
+                          onClick={() => setRecType('expense')}
+                        >
+                          支出
+                        </button>
+                        <button
+                          type="button"
+                          className={`segmented-btn ${recType === 'income' ? 'active' : ''}`}
+                          style={{ flex: 1, justifyContent: 'center' }}
+                          onClick={() => setRecType('income')}
+                        >
+                          收入
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <span className="field-label">账单归属</span>
+                      <div
+                        className="segmented"
+                        style={{ width: '100%' }}
+                        role="radiogroup"
+                        aria-label="周期账单归属"
+                      >
+                        <button
+                          type="button"
+                          className={`segmented-btn ${recScope === 'personal' ? 'active' : ''}`}
+                          style={{ flex: 1, justifyContent: 'center' }}
+                          onClick={() => setRecScope('personal')}
+                        >
+                          <UserIcon size={13} /> 个人
+                        </button>
+                        <button
+                          type="button"
+                          className={`segmented-btn ${recScope === 'shared' ? 'active' : ''}`}
+                          style={{ flex: 1, justifyContent: 'center' }}
+                          onClick={() => setRecScope('shared')}
+                        >
+                          <Users size={13} /> 公共
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Title & Amount */}
+                  <div className="rec-form-grid">
+                    <div className="field">
+                      <label className="field-label" htmlFor="rec-title-input">
+                        账单名称
+                      </label>
+                      <input
+                        id="rec-title-input"
+                        className="input"
+                        placeholder="如 房租 / 年费会员"
+                        value={recTitle}
+                        onChange={(e) => setRecTitle(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="rec-amount-input">
+                        默认金额（元）
+                      </label>
+                      <input
+                        id="rec-amount-input"
+                        className="input num"
+                        type="number"
+                        inputMode="decimal"
+                        step="0.01"
+                        placeholder="0.00"
+                        value={recYuan}
+                        onChange={(e) => setRecYuan(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  {/* Category */}
+                  <div className="field">
+                    <span className="field-label">{recType === 'expense' ? '支出分类' : '收入来源'}</span>
+                    <CategoryPicker
+                      value={recCatId}
+                      categories={recAvailableCats}
+                      title={recType === 'expense' ? '选择支出分类' : '选择收入来源'}
+                      onChange={setRecCatId}
+                    />
+                  </div>
+
+                  {/* Recurrence frequency & anchor date */}
+                  <div className="rec-section-block">
+                    <div className="rec-block-label">
+                      <span>重复周期</span>
+                      <span style={{ color: 'var(--primary)' }}>
+                        {formatRecurringFrequencyLabel({
+                          frequency: recFreq,
+                          interval: parsedRecInterval,
+                          startDate: recStartDate,
+                          dayOfMonth: Number(recStartDate.slice(8, 10)) || 1,
+                        })}
+                      </span>
+                    </div>
+
+                    <div className="rec-chip-row">
+                      {RECURRING_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`rec-chip ${activePresetId === preset.id ? 'active' : ''}`}
+                          onClick={() => {
+                            setRecFreq(preset.frequency)
+                            setRecInterval(String(preset.interval))
+                            setRecCustomCycle(false)
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className={`rec-chip ${activePresetId === 'custom' ? 'active' : ''}`}
+                        onClick={() => setRecCustomCycle(true)}
+                      >
+                        自定义
+                      </button>
+                    </div>
+
+                    {activePresetId === 'custom' && (
+                      <div className="rec-inline-stepper">
+                        <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>每</span>
+                        <input
+                          className="input num rec-interval-input"
+                          style={{ background: 'var(--surface)' }}
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={currentUnitMeta.maxInterval}
+                          value={recInterval}
+                          onChange={(e) => setRecInterval(e.target.value)}
+                          aria-label="重复间隔数字"
+                        />
+                        <div className="segmented" role="radiogroup" aria-label="重复周期单位">
+                          {FREQUENCY_UNITS.map((u) => (
+                            <button
+                              key={u.value}
+                              type="button"
+                              className={`segmented-btn ${recFreq === u.value ? 'active' : ''}`}
+                              onClick={() => {
+                                setRecFreq(u.value)
+                                const cur = parseInt(recInterval, 10)
+                                if (Number.isFinite(cur) && cur > u.maxInterval) {
+                                  setRecInterval(String(u.maxInterval))
+                                }
+                              }}
+                            >
+                              {u.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rec-form-grid">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
+                          首次 / 下次到期日
+                        </span>
+                        <button
+                          type="button"
+                          className="picker-trigger"
+                          onClick={() => setStartDatePickerOpen(true)}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                            <Calendar size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                            <span className="picker-trigger-text num">
+                              {recStartDate}
+                              {recFreq === 'week' && recStartDate ? ` (${getWeekdayLabel(recStartDate)})` : ''}
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
+                          结束条件
+                        </span>
+                        <div className="segmented" style={{ width: '100%', minHeight: 42 }}>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${!recHasEnd ? 'active' : ''}`}
+                            style={{ flex: 1, justifyContent: 'center' }}
+                            onClick={() => {
+                              setRecHasEnd(false)
+                              setRecEndDate('')
+                            }}
+                          >
+                            永不结束
+                          </button>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${recHasEnd ? 'active' : ''}`}
+                            style={{ flex: 1, justifyContent: 'center' }}
+                            onClick={() => {
+                              setRecHasEnd(true)
+                              if (!recEndDate) {
+                                setRecEndDate(addMonthsISO(recStartDate || todayISO(), 12))
+                              }
+                            }}
+                          >
+                            指定截止日
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {recHasEnd && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
+                          截止日期（含当日）
+                        </span>
+                        <button
+                          type="button"
+                          className="picker-trigger"
+                          onClick={() => setEndDatePickerOpen(true)}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                            <Calendar size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                            <span className="picker-trigger-text num">{recEndDate || '请选择截止日期'}</span>
+                          </span>
+                        </button>
+                        {recEndDateInvalid && (
+                          <span style={{ fontSize: 12, color: 'var(--danger)' }}>
+                            截止日期不能早于首次到期日
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Advance reminder */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <span
+                        style={{
+                          fontSize: 12,
+                          color: 'var(--text-muted)',
+                          fontWeight: 500,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                      >
+                        <Bell size={12} /> 提前提醒（首页提前出现待确认）
+                      </span>
+                      <div className="rec-inline-stepper">
+                        <div className="rec-chip-row">
+                          {ADVANCE_DAY_PRESETS.map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              className={`rec-chip ${parsedRecAdvance === d && recAdvanceDays === String(d) ? 'active' : ''}`}
+                              onClick={() => setRecAdvanceDays(String(d))}
+                            >
+                              {d === 0 ? '到期当天' : `提前 ${d} 天`}
+                            </button>
+                          ))}
+                        </div>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>自定义</span>
+                          <input
+                            className="input num"
+                            style={{
+                              width: 62,
+                              textAlign: 'center',
+                              padding: '5px 6px',
+                              fontSize: 13,
+                              background: 'var(--surface)',
+                            }}
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            max={30}
+                            value={recAdvanceDays}
+                            onChange={(e) => setRecAdvanceDays(e.target.value)}
+                            aria-label="提前提醒天数"
+                          />
+                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>天</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live next occurrences preview */}
+                  {recPreviewDates.length > 0 && (
+                    <div className="rec-preview-box">
+                      <div style={{ fontWeight: 600, fontSize: 12, color: 'var(--primary)' }}>
+                        接下来 {recPreviewDates.length} 次到期预览
+                        {parsedRecAdvance > 0 ? `（均提前 ${parsedRecAdvance} 天在首页提醒）` : ''}
+                      </div>
+                      <div className="rec-preview-dates">
+                        {recPreviewDates.map((item) => (
+                          <span key={item.dueDate} className="rec-preview-pill num">
+                            {item.dueDate}
+                            {parsedRecAdvance > 0 ? ` · ${item.remindDate.slice(5)}提醒` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="field">
+                    <label className="field-label" htmlFor="rec-note-input">
+                      备注（可选）
+                    </label>
+                    <input
+                      id="rec-note-input"
+                      className="input"
+                      placeholder="默认使用账单名称"
+                      value={recNote}
+                      onChange={(e) => setRecNote(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="rec-sheet-footer">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setRecFormOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" className="btn btn-sm btn-primary" disabled={recEndDateInvalid}>
+                    <Check size={14} /> 保存规则
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         )}
 
