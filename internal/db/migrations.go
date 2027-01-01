@@ -463,7 +463,7 @@ func (s *Store) backfillBudgetSnapshots() error {
 
 	for _, u := range users {
 		bRows, err := s.DB.Query(`
-			SELECT category_id, amount_cents
+			SELECT category_id, amount_cents, updated_at
 			FROM budgets
 			WHERE user_id = ?
 		`, u.id)
@@ -471,21 +471,28 @@ func (s *Store) backfillBudgetSnapshots() error {
 			return fmt.Errorf("query user budgets for backfill %s: %w", u.id, err)
 		}
 		var totalCents int64
+		var budgetUpdatedAt string
 		catEntries := make([]snapshotCatEntry, 0)
 		for bRows.Next() {
-			var catID string
+			var catID, rowUpdatedAt string
 			var amt int64
-			if err := bRows.Scan(&catID, &amt); err != nil {
+			if err := bRows.Scan(&catID, &amt, &rowUpdatedAt); err != nil {
 				bRows.Close()
 				return fmt.Errorf("scan user budget for backfill %s: %w", u.id, err)
 			}
 			if catID == "" {
 				totalCents = amt
+				if rowUpdatedAt != "" {
+					budgetUpdatedAt = rowUpdatedAt
+				}
 			} else if amt > 0 {
 				catEntries = append(catEntries, snapshotCatEntry{
 					CategoryID:  catID,
 					BudgetCents: amt,
 				})
+				if budgetUpdatedAt == "" && rowUpdatedAt != "" {
+					budgetUpdatedAt = rowUpdatedAt
+				}
 			}
 		}
 		if err := bRows.Err(); err != nil {
@@ -498,7 +505,16 @@ func (s *Store) backfillBudgetSnapshots() error {
 		if err != nil {
 			return fmt.Errorf("marshal category budgets for backfill %s: %w", u.id, err)
 		}
-		cycleStart, cycleEnd, cycleDay := computeCycleBounds(nowLocal, u.cycleStartDay)
+		anchorTime := nowLocal
+		if budgetUpdatedAt != "" {
+			if parsed, err := time.Parse(time.RFC3339, budgetUpdatedAt); err == nil {
+				localParsed := parsed.In(nowLocal.Location())
+				if !localParsed.After(nowLocal) {
+					anchorTime = localParsed
+				}
+			}
+		}
+		cycleStart, cycleEnd, cycleDay := computeCycleBounds(anchorTime, u.cycleStartDay)
 		if _, err := s.DB.Exec(`
 			INSERT OR IGNORE INTO budget_snapshots (
 				id, user_id, cycle_start, cycle_end, cycle_start_day,

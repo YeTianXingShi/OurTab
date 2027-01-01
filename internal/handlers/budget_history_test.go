@@ -98,12 +98,16 @@ func TestBudgetHistorySnapshotLifecycleAndEstimation(t *testing.T) {
 		t.Fatalf("expected 1 snapshot after save, got %d", snapCount)
 	}
 
-	// Backdate user creation to 2026-07-05 and seed historical snapshots:
+	// Backdate user creation to 2026-07-05, set budgets.updated_at to 2026-08-05, and seed historical snapshots:
 	// - 2026-09-01: ¥4000 (餐饮 ¥2500, 交通 ¥1500) -> should apply to BOTH Sep and Oct
 	// - 2026-11-01: ¥0 (cleared budget) -> Nov should be "unset budget"
-	// - Aug & Jul precede 2026-09-01 -> should fall back to current budget ¥3000 with isEstimated=true
+	// - Aug (2026-08) is on/after budgets.updated_at (2026-08-05) -> fallback ¥3000 with isEstimated=true
+	// - Jul (2026-07) is BEFORE budgets.updated_at (2026-08-05) -> must remain "unset budget" (never fabricate surplus!)
 	if _, err := store.DB.Exec(`UPDATE users SET created_at = '2026-07-05T08:00:00Z' WHERE id = ?`, aliceID); err != nil {
 		t.Fatalf("backdate user: %v", err)
+	}
+	if _, err := store.DB.Exec(`UPDATE budgets SET updated_at = '2026-08-05T08:00:00Z' WHERE user_id = ?`, aliceID); err != nil {
+		t.Fatalf("backdate budgets: %v", err)
 	}
 	if _, err := store.DB.Exec(`DELETE FROM budget_snapshots WHERE user_id = ?`, aliceID); err != nil {
 		t.Fatalf("clear current snapshot: %v", err)
@@ -131,7 +135,7 @@ func TestBudgetHistorySnapshotLifecycleAndEstimation(t *testing.T) {
 		{"type": "income", "amountCents": 900000, "categoryId": "inc_salary", "scope": "personal", "occurredOn": "2026-09-15", "note": "salary"},
 		// Aug (estimated ¥3000): ¥2000 spent -> surplus ¥1000
 		{"type": "expense", "amountCents": 200000, "categoryId": "exp_food", "scope": "personal", "occurredOn": "2026-08-14", "note": "aug food"},
-		// Jul (estimated ¥3000): ¥0 spent -> surplus ¥3000
+		// Jul (before budget was ever configured): ¥0 spent -> must stay unset (no fake surplus)
 		// Dec (current cycle when ref=2026-12-15): must NOT appear in history
 		{"type": "expense", "amountCents": 99900, "categoryId": "exp_food", "scope": "personal", "occurredOn": "2026-12-03", "note": "dec current"},
 	}
@@ -190,23 +194,23 @@ func TestBudgetHistorySnapshotLifecycleAndEstimation(t *testing.T) {
 		t.Fatalf("unexpected Aug cycle: %+v", aug)
 	}
 
-	// Index 4: Jul 2026 (pre-snapshot fallback ¥3000, estimated=true, surplus ¥3000)
+	// Index 4: Jul 2026 (before budgets.updated_at -> unset budget, no fake surplus)
 	jul := hist.Cycles[4]
-	if jul.CycleStart != "2026-07-01" || !jul.HasBudget || !jul.IsEstimated || jul.RemainingCents != 300000 {
-		t.Fatalf("unexpected Jul cycle: %+v", jul)
+	if jul.CycleStart != "2026-07-01" || jul.HasBudget || jul.IsEstimated || jul.TotalBudgetCents != 0 || jul.RemainingCents != 0 {
+		t.Fatalf("unexpected Jul cycle (expected unset budget): %+v", jul)
 	}
 
-	// Summary stats exclude Nov (unset budget):
-	// BudgetedCycles = 4 (Oct, Sep, Aug, Jul)
-	// WithinBudgetCycles = 3 (Sep, Aug, Jul), OverBudgetCycles = 1 (Oct)
-	// CumulativeRemaining = -50000 + 100000 + 100000 + 300000 = 450000
-	if hist.BudgetedCycles != 4 || hist.WithinBudgetCycles != 3 || hist.OverBudgetCycles != 1 {
+	// Summary stats exclude Nov and Jul (both unset budget):
+	// BudgetedCycles = 3 (Oct, Sep, Aug)
+	// WithinBudgetCycles = 2 (Sep, Aug), OverBudgetCycles = 1 (Oct)
+	// CumulativeRemaining = -50000 + 100000 + 100000 = 150000
+	if hist.BudgetedCycles != 3 || hist.WithinBudgetCycles != 2 || hist.OverBudgetCycles != 1 {
 		t.Fatalf("unexpected cycle counts: budgeted=%d within=%d over=%d", hist.BudgetedCycles, hist.WithinBudgetCycles, hist.OverBudgetCycles)
 	}
-	if hist.CumulativeRemainingCents != 450000 {
-		t.Fatalf("expected cumulativeRemainingCents=450000, got %d", hist.CumulativeRemainingCents)
+	if hist.CumulativeRemainingCents != 150000 {
+		t.Fatalf("expected cumulativeRemainingCents=150000, got %d", hist.CumulativeRemainingCents)
 	}
-	if hist.CumulativeBudgetCents != 1400000 || hist.CumulativeSpentCents != 950000 {
+	if hist.CumulativeBudgetCents != 1100000 || hist.CumulativeSpentCents != 950000 {
 		t.Fatalf("unexpected cumulative budget/spent: %d / %d", hist.CumulativeBudgetCents, hist.CumulativeSpentCents)
 	}
 }
@@ -387,17 +391,89 @@ func TestBudgetSnapshotBackfillOnMigration(t *testing.T) {
 	}
 	defer reopened.Close()
 
+	var cycleStart, cycleEnd string
 	var totalCents int64
 	var cycleStartDay int
 	var catJSON string
 	if err := reopened.DB.QueryRow(`
-		SELECT total_budget_cents, cycle_start_day, category_budgets_json
+		SELECT cycle_start, cycle_end, total_budget_cents, cycle_start_day, category_budgets_json
 		FROM budget_snapshots
 		WHERE user_id = 'u_legacy'
-	`).Scan(&totalCents, &cycleStartDay, &catJSON); err != nil {
+	`).Scan(&cycleStart, &cycleEnd, &totalCents, &cycleStartDay, &catJSON); err != nil {
 		t.Fatalf("expected backfilled budget snapshot, got error: %v", err)
 	}
-	if totalCents != 450000 || cycleStartDay != 10 {
-		t.Fatalf("unexpected backfilled snapshot values: total=%d day=%d cats=%s", totalCents, cycleStartDay, catJSON)
+	if totalCents != 450000 || cycleStartDay != 10 || cycleStart != "2026-04-10" || cycleEnd != "2026-05-09" {
+		t.Fatalf("unexpected backfilled snapshot values: start=%s end=%s total=%d day=%d cats=%s", cycleStart, cycleEnd, totalCents, cycleStartDay, catJSON)
 	}
 }
+
+func TestBudgetHistoryNeverFabricatesBudgetForUnsetPriorCycle(t *testing.T) {
+	h, store, cleanup := setupTestServerWithStore(t)
+	defer cleanup()
+
+	rec := doReq(t, h, "POST", "/api/auth/setup", map[string]any{
+		"username":    "bear",
+		"displayName": "小熊",
+		"password":    "password123",
+		"avatar":      "🐻",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	var setupResp struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &setupResp)
+	userID := setupResp.User.ID
+
+	// Account registered in Dec 2026 with NO budget set in Dec 2026
+	if _, err := store.DB.Exec(`UPDATE users SET created_at = '2026-12-31T15:00:00Z' WHERE id = ?`, userID); err != nil {
+		t.Fatalf("update created_at: %v", err)
+	}
+
+	// User sets first budget (¥5000) in Jan 2027 (2027-01-01 CST)
+	rec = doReq(t, h, "PUT", "/api/budgets", map[string]any{
+		"totalBudgetCents": 500000,
+		"cycleStartDay":    1,
+		"categoryBudgets": []map[string]any{
+			{"categoryId": "exp_food", "budgetCents": 200000},
+			{"categoryId": "exp_housing", "budgetCents": 230000},
+			{"categoryId": "exp_transport", "budgetCents": 15000},
+			{"categoryId": "exp_shopping", "budgetCents": 55000},
+		},
+	}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save budget failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Pin both budgets.updated_at and snapshot cycle_start to Jan 2027 (2027-01-01T02:00:00Z = 2027-01-01 10:00 CST)
+	if _, err := store.DB.Exec(`UPDATE budgets SET updated_at = '2027-01-01T02:00:00Z' WHERE user_id = ?`, userID); err != nil {
+		t.Fatalf("pin budgets.updated_at: %v", err)
+	}
+	if _, err := store.DB.Exec(`UPDATE budget_snapshots SET cycle_start = '2027-01-01', cycle_end = '2027-01-31' WHERE user_id = ?`, userID); err != nil {
+		t.Fatalf("pin snapshot cycle: %v", err)
+	}
+
+	rec = doReq(t, h, "GET", "/api/budgets/history?view=mine&months=6&date=2027-01-01", nil, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get history failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var hist models.BudgetHistoryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &hist); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(hist.Cycles) != 1 {
+		t.Fatalf("expected 1 completed cycle (2026-12), got %d", len(hist.Cycles))
+	}
+	dec := hist.Cycles[0]
+	if dec.CycleStart != "2026-12-01" || dec.HasBudget || dec.IsEstimated || dec.TotalBudgetCents != 0 || dec.RemainingCents != 0 {
+		t.Fatalf("Dec 2026 must be unset budget with 0 remaining, got: %+v", dec)
+	}
+	if hist.BudgetedCycles != 0 || hist.WithinBudgetCycles != 0 || hist.CumulativeRemainingCents != 0 {
+		t.Fatalf("cumulative stats must ignore unset prior cycle, got: %+v", hist)
+	}
+}
+

@@ -501,35 +501,42 @@ func (s *Server) loadUserBudgetSnapshots(userID string) ([]storedBudgetSnapshot,
 	return snaps, nil
 }
 
-func (s *Server) loadUserCurrentBudgets(userID string) (int64, map[string]int64, error) {
+func (s *Server) loadUserCurrentBudgets(userID string) (int64, map[string]int64, string, error) {
 	rows, err := s.Store.DB.Query(`
-		SELECT category_id, amount_cents
+		SELECT category_id, amount_cents, updated_at
 		FROM budgets
 		WHERE user_id = ?
 	`, userID)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	defer rows.Close()
 
 	var totalCents int64
+	var updatedAt string
 	byCat := make(map[string]int64)
 	for rows.Next() {
-		var catID string
+		var catID, rowUpdatedAt string
 		var amt int64
-		if err := rows.Scan(&catID, &amt); err != nil {
-			return 0, nil, err
+		if err := rows.Scan(&catID, &amt, &rowUpdatedAt); err != nil {
+			return 0, nil, "", err
 		}
 		if catID == "" {
 			totalCents = amt
+			if rowUpdatedAt != "" {
+				updatedAt = rowUpdatedAt
+			}
 		} else if amt > 0 {
 			byCat[catID] = amt
+			if updatedAt == "" && rowUpdatedAt != "" {
+				updatedAt = rowUpdatedAt
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
-	return totalCents, byCat, nil
+	return totalCents, byCat, updatedAt, nil
 }
 
 func (s *Server) resolveUserEarliestCycleStart(u *models.User, snaps []storedBudgetSnapshot, ref time.Time) (time.Time, error) {
@@ -585,10 +592,24 @@ func (s *Server) computeUserBudgetHistory(u *models.User, ref time.Time, months 
 	if err != nil {
 		return nil, err
 	}
-	fallbackTotal, fallbackCats, err := s.loadUserCurrentBudgets(u.ID)
+	fallbackTotal, fallbackCats, fallbackUpdatedAt, err := s.loadUserCurrentBudgets(u.ID)
 	if err != nil {
 		return nil, err
 	}
+	fallbackUpdatedCycleStart := ""
+	if fallbackUpdatedAt != "" {
+		loc := s.tzLocation()
+		if parsed, err := time.Parse(time.RFC3339, fallbackUpdatedAt); err == nil {
+			fbStart, _ := computeBudgetCycle(parsed.In(loc), u.CycleStartDay)
+			fallbackUpdatedCycleStart = fbStart.Format("2006-01-02")
+		} else if len(fallbackUpdatedAt) >= 10 {
+			if parsedDate, err := time.ParseInLocation("2006-01-02", fallbackUpdatedAt[:10], loc); err == nil {
+				fbStart, _ := computeBudgetCycle(parsedDate, u.CycleStartDay)
+				fallbackUpdatedCycleStart = fbStart.Format("2006-01-02")
+			}
+		}
+	}
+
 	earliestCycleStart, err := s.resolveUserEarliestCycleStart(u, snaps, ref)
 	if err != nil {
 		return nil, err
@@ -664,7 +685,8 @@ func (s *Server) computeUserBudgetHistory(u *models.User, ref time.Time, months 
 
 	// Resolve effective budget for each historical cycle:
 	// 1. Latest snapshot with cycle_start <= target cycle_start (exact recorded budget)
-	// 2. Fallback to current budgets table (marked estimated when budget > 0)
+	// 2. Fallback to current budgets table ONLY when budgets.updated_at proves the budget
+	//    already existed on or before that cycle (never fabricate budgets for earlier unset cycles)
 	for i := range results {
 		cycleStartStr := results[i].CycleStart
 		matched := false
@@ -679,12 +701,12 @@ func (s *Server) computeUserBudgetHistory(u *models.User, ref time.Time, months 
 				break
 			}
 		}
-		if !matched {
+		if !matched && fallbackTotal > 0 && fallbackUpdatedCycleStart != "" && fallbackUpdatedCycleStart <= cycleStartStr {
 			results[i].TotalBudgetCents = fallbackTotal
 			for k, v := range fallbackCats {
 				results[i].BudgetByCat[k] = v
 			}
-			results[i].IsEstimated = fallbackTotal > 0
+			results[i].IsEstimated = true
 		}
 	}
 
