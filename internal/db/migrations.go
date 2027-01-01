@@ -1,9 +1,14 @@
 package db
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/YeTianXingShi/OurTab/internal/config"
+	"github.com/google/uuid"
 )
 
 const schemaSQL = `
@@ -74,6 +79,20 @@ CREATE TABLE IF NOT EXISTS budgets (
 	updated_at TEXT NOT NULL,
 	UNIQUE(user_id, category_id)
 );
+
+CREATE TABLE IF NOT EXISTS budget_snapshots (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	cycle_start TEXT NOT NULL,
+	cycle_end TEXT NOT NULL,
+	cycle_start_day INTEGER NOT NULL DEFAULT 1,
+	total_budget_cents INTEGER NOT NULL CHECK(total_budget_cents >= 0),
+	category_budgets_json TEXT NOT NULL DEFAULT '[]',
+	updated_at TEXT NOT NULL,
+	UNIQUE(user_id, cycle_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_budget_snapshots_user_cycle ON budget_snapshots(user_id, cycle_start DESC);
 
 CREATE TABLE IF NOT EXISTS recurring_rules (
 	id TEXT PRIMARY KEY,
@@ -240,6 +259,10 @@ func (s *Store) migrate() error {
 		}
 	}
 
+	if err := s.backfillBudgetSnapshots(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -366,3 +389,126 @@ func (s *Store) backfillRecurringData() error {
 
 	return nil
 }
+
+type snapshotCatEntry struct {
+	CategoryID  string `json:"categoryId"`
+	BudgetCents int64  `json:"budgetCents"`
+}
+
+func migrationBusinessNow() time.Time {
+	tzEnv := strings.TrimSpace(os.Getenv("APP_TIMEZONE"))
+	if tzEnv == "" {
+		tzEnv = strings.TrimSpace(os.Getenv("TZ"))
+	}
+	_, loc := config.LoadLocation(tzEnv)
+	return time.Now().In(loc)
+}
+
+func computeCycleBounds(ref time.Time, startDay int) (string, string, int) {
+	if startDay < 1 {
+		startDay = 1
+	}
+	if startDay > 28 {
+		startDay = 28
+	}
+	loc := ref.Location()
+	y, m, d := ref.Date()
+	var start time.Time
+	if d >= startDay {
+		start = time.Date(y, m, startDay, 0, 0, 0, 0, loc)
+	} else {
+		start = time.Date(y, m-1, startDay, 0, 0, 0, 0, loc)
+	}
+	end := time.Date(start.Year(), start.Month()+1, startDay, 0, 0, 0, 0, loc).AddDate(0, 0, -1)
+	return start.Format("2006-01-02"), end.Format("2006-01-02"), startDay
+}
+
+// backfillBudgetSnapshots seeds a current-cycle snapshot for existing deployments whose users
+// already configured budgets prior to the budget_snapshots table being introduced.
+func (s *Store) backfillBudgetSnapshots() error {
+	rows, err := s.DB.Query(`
+		SELECT u.id, u.cycle_start_day
+		FROM users u
+		WHERE EXISTS (SELECT 1 FROM budgets b WHERE b.user_id = u.id)
+		  AND NOT EXISTS (SELECT 1 FROM budget_snapshots bs WHERE bs.user_id = u.id)
+	`)
+	if err != nil {
+		return fmt.Errorf("query users for budget snapshot backfill: %w", err)
+	}
+	type userRow struct {
+		id            string
+		cycleStartDay int
+	}
+	var users []userRow
+	for rows.Next() {
+		var u userRow
+		if err := rows.Scan(&u.id, &u.cycleStartDay); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan user for budget snapshot backfill: %w", err)
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate users for budget snapshot backfill: %w", err)
+	}
+	rows.Close()
+
+	if len(users) == 0 {
+		return nil
+	}
+
+	nowLocal := migrationBusinessNow()
+	nowUTC := time.Now().UTC().Format(time.RFC3339)
+
+	for _, u := range users {
+		bRows, err := s.DB.Query(`
+			SELECT category_id, amount_cents
+			FROM budgets
+			WHERE user_id = ?
+		`, u.id)
+		if err != nil {
+			return fmt.Errorf("query user budgets for backfill %s: %w", u.id, err)
+		}
+		var totalCents int64
+		catEntries := make([]snapshotCatEntry, 0)
+		for bRows.Next() {
+			var catID string
+			var amt int64
+			if err := bRows.Scan(&catID, &amt); err != nil {
+				bRows.Close()
+				return fmt.Errorf("scan user budget for backfill %s: %w", u.id, err)
+			}
+			if catID == "" {
+				totalCents = amt
+			} else if amt > 0 {
+				catEntries = append(catEntries, snapshotCatEntry{
+					CategoryID:  catID,
+					BudgetCents: amt,
+				})
+			}
+		}
+		if err := bRows.Err(); err != nil {
+			bRows.Close()
+			return fmt.Errorf("iterate user budgets for backfill %s: %w", u.id, err)
+		}
+		bRows.Close()
+
+		catJSON, err := json.Marshal(catEntries)
+		if err != nil {
+			return fmt.Errorf("marshal category budgets for backfill %s: %w", u.id, err)
+		}
+		cycleStart, cycleEnd, cycleDay := computeCycleBounds(nowLocal, u.cycleStartDay)
+		if _, err := s.DB.Exec(`
+			INSERT OR IGNORE INTO budget_snapshots (
+				id, user_id, cycle_start, cycle_end, cycle_start_day,
+				total_budget_cents, category_budgets_json, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, uuid.NewString(), u.id, cycleStart, cycleEnd, cycleDay, totalCents, string(catJSON), nowUTC); err != nil {
+			return fmt.Errorf("insert backfilled budget snapshot %s: %w", u.id, err)
+		}
+	}
+
+	return nil
+}
+

@@ -62,6 +62,7 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 
 	// Budgets
 	api.HandleFunc("GET /api/budgets/summary", s.HandleGetBudgetSummary)
+	api.HandleFunc("GET /api/budgets/history", s.HandleGetBudgetHistory)
 	api.HandleFunc("PUT /api/budgets", s.HandleSaveBudgets)
 
 	// Recurring bills (manual confirm / skip on due date)

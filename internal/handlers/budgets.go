@@ -2,8 +2,12 @@ package handlers
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -311,14 +315,21 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	effectiveCycleDay := 1
 
 	if req.CycleStartDay != nil {
 		if *req.CycleStartDay < 1 || *req.CycleStartDay > 28 {
 			writeError(w, http.StatusBadRequest, "每月预算起始日需在 1-28 号之间")
 			return
 		}
-		if _, err := tx.Exec(`UPDATE users SET cycle_start_day = ? WHERE id = ?`, *req.CycleStartDay, myID); err != nil {
+		effectiveCycleDay = *req.CycleStartDay
+		if _, err := tx.Exec(`UPDATE users SET cycle_start_day = ? WHERE id = ?`, effectiveCycleDay, myID); err != nil {
 			writeError(w, http.StatusInternalServerError, "更新预算周期失败")
+			return
+		}
+	} else {
+		if err := tx.QueryRow(`SELECT cycle_start_day FROM users WHERE id = ?`, myID).Scan(&effectiveCycleDay); err != nil {
+			writeError(w, http.StatusInternalServerError, "读取预算周期失败")
 			return
 		}
 	}
@@ -338,6 +349,7 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "重置分类预算失败")
 		return
 	}
+	snapshotCats := make([]budgetSnapshotCat, 0, len(validCats))
 	for _, cb := range validCats {
 		if _, err := tx.Exec(`
 			INSERT INTO budgets (id, user_id, category_id, amount_cents, updated_at)
@@ -346,6 +358,33 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "保存分类预算失败")
 			return
 		}
+		snapshotCats = append(snapshotCats, budgetSnapshotCat{
+			CategoryID:  cb.CategoryID,
+			BudgetCents: cb.BudgetCents,
+		})
+	}
+
+	// Record/update current-cycle budget snapshot so future edits never mutate completed past cycles
+	catJSON, err := json.Marshal(snapshotCats)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "序列化分类预算快照失败")
+		return
+	}
+	cycleStart, cycleEnd := computeBudgetCycle(s.now(), effectiveCycleDay)
+	if _, err := tx.Exec(`
+		INSERT INTO budget_snapshots (
+			id, user_id, cycle_start, cycle_end, cycle_start_day,
+			total_budget_cents, category_budgets_json, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, cycle_start) DO UPDATE SET
+			cycle_end = excluded.cycle_end,
+			cycle_start_day = excluded.cycle_start_day,
+			total_budget_cents = excluded.total_budget_cents,
+			category_budgets_json = excluded.category_budgets_json,
+			updated_at = excluded.updated_at
+	`, uuid.NewString(), myID, cycleStart.Format("2006-01-02"), cycleEnd.Format("2006-01-02"), effectiveCycleDay, req.TotalBudgetCents, string(catJSON), now); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存预算快照失败")
+		return
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -366,3 +405,531 @@ func (s *Server) HandleSaveBudgets(w http.ResponseWriter, r *http.Request) {
 	summary.ViewScope = "mine"
 	writeJSON(w, http.StatusOK, summary)
 }
+
+type budgetSnapshotCat struct {
+	CategoryID  string `json:"categoryId"`
+	BudgetCents int64  `json:"budgetCents"`
+}
+
+type storedBudgetSnapshot struct {
+	CycleStart       string
+	CycleEnd         string
+	CycleStartDay    int
+	TotalBudgetCents int64
+	BudgetByCat      map[string]int64
+}
+
+type expenseCategoryMeta struct {
+	ID        string
+	Name      string
+	Icon      string
+	Color     string
+	SortOrder int
+}
+
+type userCycleHistory struct {
+	CycleStart       string
+	CycleEnd         string
+	CycleStartDay    int
+	TotalBudgetCents int64
+	TotalSpentCents  int64
+	IsEstimated      bool
+	BudgetByCat      map[string]int64
+	SpentByCat       map[string]int64
+}
+
+func (s *Server) loadExpenseCategoryMeta() (map[string]expenseCategoryMeta, error) {
+	rows, err := s.Store.DB.Query(`
+		SELECT id, name, icon, color, sort_order
+		FROM categories
+		WHERE type = 'expense'
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	meta := make(map[string]expenseCategoryMeta)
+	for rows.Next() {
+		var m expenseCategoryMeta
+		if err := rows.Scan(&m.ID, &m.Name, &m.Icon, &m.Color, &m.SortOrder); err != nil {
+			return nil, err
+		}
+		meta[m.ID] = m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return meta, nil
+}
+
+func (s *Server) loadUserBudgetSnapshots(userID string) ([]storedBudgetSnapshot, error) {
+	rows, err := s.Store.DB.Query(`
+		SELECT cycle_start, cycle_end, cycle_start_day, total_budget_cents, category_budgets_json
+		FROM budget_snapshots
+		WHERE user_id = ?
+		ORDER BY cycle_start DESC
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	snaps := make([]storedBudgetSnapshot, 0)
+	for rows.Next() {
+		var snap storedBudgetSnapshot
+		var rawCats string
+		if err := rows.Scan(&snap.CycleStart, &snap.CycleEnd, &snap.CycleStartDay, &snap.TotalBudgetCents, &rawCats); err != nil {
+			return nil, err
+		}
+		snap.BudgetByCat = make(map[string]int64)
+		if rawCats != "" {
+			var parsed []budgetSnapshotCat
+			if err := json.Unmarshal([]byte(rawCats), &parsed); err == nil {
+				for _, entry := range parsed {
+					if entry.CategoryID != "" && entry.BudgetCents > 0 {
+						snap.BudgetByCat[entry.CategoryID] = entry.BudgetCents
+					}
+				}
+			}
+		}
+		snaps = append(snaps, snap)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return snaps, nil
+}
+
+func (s *Server) loadUserCurrentBudgets(userID string) (int64, map[string]int64, error) {
+	rows, err := s.Store.DB.Query(`
+		SELECT category_id, amount_cents
+		FROM budgets
+		WHERE user_id = ?
+	`, userID)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+
+	var totalCents int64
+	byCat := make(map[string]int64)
+	for rows.Next() {
+		var catID string
+		var amt int64
+		if err := rows.Scan(&catID, &amt); err != nil {
+			return 0, nil, err
+		}
+		if catID == "" {
+			totalCents = amt
+		} else if amt > 0 {
+			byCat[catID] = amt
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	return totalCents, byCat, nil
+}
+
+func (s *Server) resolveUserEarliestCycleStart(u *models.User, snaps []storedBudgetSnapshot, ref time.Time) (time.Time, error) {
+	loc := s.tzLocation()
+	candidates := make([]string, 0, 3)
+
+	if u.CreatedAt != "" {
+		if parsed, err := time.Parse(time.RFC3339, u.CreatedAt); err == nil {
+			candidates = append(candidates, parsed.In(loc).Format("2006-01-02"))
+		} else if len(u.CreatedAt) >= 10 {
+			if _, err := time.ParseInLocation("2006-01-02", u.CreatedAt[:10], loc); err == nil {
+				candidates = append(candidates, u.CreatedAt[:10])
+			}
+		}
+	}
+
+	var minTxDate string
+	if err := s.Store.DB.QueryRow(`SELECT COALESCE(MIN(occurred_on), '') FROM transactions WHERE user_id = ?`, u.ID).Scan(&minTxDate); err != nil {
+		return time.Time{}, err
+	}
+	if len(minTxDate) == 10 {
+		candidates = append(candidates, minTxDate)
+	}
+
+	if len(snaps) > 0 {
+		earliestSnap := snaps[len(snaps)-1].CycleStart
+		if len(earliestSnap) == 10 {
+			candidates = append(candidates, earliestSnap)
+		}
+	}
+
+	earliestStr := ""
+	for _, c := range candidates {
+		if earliestStr == "" || c < earliestStr {
+			earliestStr = c
+		}
+	}
+	if earliestStr == "" {
+		curStart, _ := computeBudgetCycle(ref, u.CycleStartDay)
+		return curStart, nil
+	}
+	earliestTime, err := time.ParseInLocation("2006-01-02", earliestStr, loc)
+	if err != nil {
+		curStart, _ := computeBudgetCycle(ref, u.CycleStartDay)
+		return curStart, nil
+	}
+	earliestCycleStart, _ := computeBudgetCycle(earliestTime, u.CycleStartDay)
+	return earliestCycleStart, nil
+}
+
+func (s *Server) computeUserBudgetHistory(u *models.User, ref time.Time, months int) ([]userCycleHistory, error) {
+	snaps, err := s.loadUserBudgetSnapshots(u.ID)
+	if err != nil {
+		return nil, err
+	}
+	fallbackTotal, fallbackCats, err := s.loadUserCurrentBudgets(u.ID)
+	if err != nil {
+		return nil, err
+	}
+	earliestCycleStart, err := s.resolveUserEarliestCycleStart(u, snaps, ref)
+	if err != nil {
+		return nil, err
+	}
+
+	curStart, _ := computeBudgetCycle(ref, u.CycleStartDay)
+	cursor := curStart
+
+	type cycleWindow struct {
+		startStr string
+		endStr   string
+	}
+	windows := make([]cycleWindow, 0, months)
+	for i := 0; i < months; i++ {
+		prevRef := cursor.AddDate(0, 0, -1)
+		pStart, pEnd := computeBudgetCycle(prevRef, u.CycleStartDay)
+		if pStart.Before(earliestCycleStart) {
+			break
+		}
+		windows = append(windows, cycleWindow{
+			startStr: pStart.Format("2006-01-02"),
+			endStr:   pEnd.Format("2006-01-02"),
+		})
+		cursor = pStart
+	}
+
+	if len(windows) == 0 {
+		return []userCycleHistory{}, nil
+	}
+
+	results := make([]userCycleHistory, len(windows))
+	for i, w := range windows {
+		results[i] = userCycleHistory{
+			CycleStart:    w.startStr,
+			CycleEnd:      w.endStr,
+			CycleStartDay: u.CycleStartDay,
+			BudgetByCat:   make(map[string]int64),
+			SpentByCat:    make(map[string]int64),
+		}
+	}
+
+	// Single range query covering all completed cycles in the requested window
+	oldestStart := windows[len(windows)-1].startStr
+	newestEnd := windows[0].endStr
+	txRows, err := s.Store.DB.Query(`
+		SELECT occurred_on, category_id, amount_cents
+		FROM transactions
+		WHERE user_id = ? AND type = 'expense'
+		  AND occurred_on >= ? AND occurred_on <= ?
+	`, u.ID, oldestStart, newestEnd)
+	if err != nil {
+		return nil, err
+	}
+	defer txRows.Close()
+
+	for txRows.Next() {
+		var occurredOn, catID string
+		var amt int64
+		if err := txRows.Scan(&occurredOn, &catID, &amt); err != nil {
+			return nil, err
+		}
+		for i := range results {
+			if occurredOn >= results[i].CycleStart && occurredOn <= results[i].CycleEnd {
+				results[i].TotalSpentCents += amt
+				results[i].SpentByCat[catID] += amt
+				break
+			}
+		}
+	}
+	if err := txRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Resolve effective budget for each historical cycle:
+	// 1. Latest snapshot with cycle_start <= target cycle_start (exact recorded budget)
+	// 2. Fallback to current budgets table (marked estimated when budget > 0)
+	for i := range results {
+		cycleStartStr := results[i].CycleStart
+		matched := false
+		for _, snap := range snaps {
+			if snap.CycleStart <= cycleStartStr {
+				results[i].TotalBudgetCents = snap.TotalBudgetCents
+				for k, v := range snap.BudgetByCat {
+					results[i].BudgetByCat[k] = v
+				}
+				results[i].IsEstimated = false
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			results[i].TotalBudgetCents = fallbackTotal
+			for k, v := range fallbackCats {
+				results[i].BudgetByCat[k] = v
+			}
+			results[i].IsEstimated = fallbackTotal > 0
+		}
+	}
+
+	return results, nil
+}
+
+func buildBudgetHistoryItem(c userCycleHistory, differentCycles bool, catMeta map[string]expenseCategoryMeta) models.BudgetHistoryItem {
+	hasBudget := c.TotalBudgetCents > 0
+	var remain int64
+	var usagePct float64
+	var isOver bool
+	if hasBudget {
+		remain = c.TotalBudgetCents - c.TotalSpentCents
+		usagePct = math.Round(float64(c.TotalSpentCents)/float64(c.TotalBudgetCents)*1000) / 10
+		isOver = remain < 0
+	}
+
+	catBudgets := make([]models.CategoryBudgetItem, 0, len(c.BudgetByCat))
+	var allocatedSpent int64
+	if hasBudget {
+		type sortableCat struct {
+			sortOrder int
+			item      models.CategoryBudgetItem
+		}
+		sorted := make([]sortableCat, 0, len(c.BudgetByCat))
+		for catID, budgetCents := range c.BudgetByCat {
+			if budgetCents <= 0 {
+				continue
+			}
+			meta, ok := catMeta[catID]
+			if !ok {
+				continue
+			}
+			spent := c.SpentByCat[catID]
+			allocatedSpent += spent
+			sorted = append(sorted, sortableCat{
+				sortOrder: meta.SortOrder,
+				item: models.CategoryBudgetItem{
+					CategoryID:    meta.ID,
+					CategoryName:  meta.Name,
+					CategoryIcon:  meta.Icon,
+					CategoryColor: meta.Color,
+					BudgetCents:   budgetCents,
+					SpentCents:    spent,
+					RemainCents:   budgetCents - spent,
+				},
+			})
+		}
+		sort.Slice(sorted, func(i, j int) bool {
+			if sorted[i].sortOrder != sorted[j].sortOrder {
+				return sorted[i].sortOrder < sorted[j].sortOrder
+			}
+			return sorted[i].item.CategoryID < sorted[j].item.CategoryID
+		})
+		for _, s := range sorted {
+			catBudgets = append(catBudgets, s.item)
+		}
+	}
+
+	var unallocatedSpent int64
+	if len(catBudgets) > 0 && c.TotalSpentCents > allocatedSpent {
+		unallocatedSpent = c.TotalSpentCents - allocatedSpent
+	}
+
+	return models.BudgetHistoryItem{
+		CycleStart:            c.CycleStart,
+		CycleEnd:              c.CycleEnd,
+		CycleStartDay:         c.CycleStartDay,
+		HasBudget:             hasBudget,
+		TotalBudgetCents:      c.TotalBudgetCents,
+		TotalSpentCents:       c.TotalSpentCents,
+		RemainingCents:        remain,
+		UsagePercent:          usagePct,
+		IsOverBudget:          isOver,
+		IsEstimated:           hasBudget && c.IsEstimated,
+		DifferentCycles:       differentCycles,
+		CategoryBudgets:       catBudgets,
+		UnallocatedSpentCents: unallocatedSpent,
+	}
+}
+
+func summarizeBudgetHistory(viewScope string, months int, items []models.BudgetHistoryItem) *models.BudgetHistoryResponse {
+	resp := &models.BudgetHistoryResponse{
+		ViewScope: viewScope,
+		Months:    months,
+		Cycles:    items,
+	}
+	for _, item := range items {
+		if !item.HasBudget {
+			continue
+		}
+		resp.BudgetedCycles++
+		resp.CumulativeBudgetCents += item.TotalBudgetCents
+		resp.CumulativeSpentCents += item.TotalSpentCents
+		resp.CumulativeRemainingCents += item.RemainingCents
+		if item.IsOverBudget {
+			resp.OverBudgetCycles++
+		} else {
+			resp.WithinBudgetCycles++
+		}
+	}
+	return resp
+}
+
+func (s *Server) HandleGetBudgetHistory(w http.ResponseWriter, r *http.Request) {
+	myID := auth.UserIDFromContext(r.Context())
+	view := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("view")))
+	if view == "" {
+		view = "mine"
+	}
+
+	months := 6
+	if rawMonths := strings.TrimSpace(r.URL.Query().Get("months")); rawMonths != "" {
+		if parsed, err := strconv.Atoi(rawMonths); err == nil {
+			if parsed < 1 {
+				parsed = 1
+			}
+			if parsed > 12 {
+				parsed = 12
+			}
+			months = parsed
+		}
+	}
+
+	ref := s.now()
+	if rawDate := strings.TrimSpace(r.URL.Query().Get("date")); rawDate != "" {
+		if parsed, err := time.ParseInLocation("2006-01-02", rawDate, s.tzLocation()); err == nil {
+			ref = parsed
+		}
+	}
+
+	me, err := s.getUserByID(myID)
+	if err != nil || me == nil {
+		writeError(w, http.StatusUnauthorized, "用户不存在")
+		return
+	}
+
+	catMeta, err := s.loadExpenseCategoryMeta()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取支出分类失败")
+		return
+	}
+
+	if view == "mine" {
+		rawCycles, err := s.computeUserBudgetHistory(me, ref, months)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "计算历史预算结余失败")
+			return
+		}
+		items := make([]models.BudgetHistoryItem, 0, len(rawCycles))
+		for _, c := range rawCycles {
+			items = append(items, buildBudgetHistoryItem(c, false, catMeta))
+		}
+		writeJSON(w, http.StatusOK, summarizeBudgetHistory("mine", months, items))
+		return
+	}
+
+	partner, err := s.getPartnerUser(myID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取伴侣信息失败")
+		return
+	}
+
+	if view == "partner" {
+		if partner == nil {
+			writeJSON(w, http.StatusOK, summarizeBudgetHistory("partner", months, []models.BudgetHistoryItem{}))
+			return
+		}
+		rawCycles, err := s.computeUserBudgetHistory(partner, ref, months)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "计算伴侣历史预算结余失败")
+			return
+		}
+		items := make([]models.BudgetHistoryItem, 0, len(rawCycles))
+		for _, c := range rawCycles {
+			items = append(items, buildBudgetHistoryItem(c, false, catMeta))
+		}
+		writeJSON(w, http.StatusOK, summarizeBudgetHistory("partner", months, items))
+		return
+	}
+
+	// "both": combined historical totals aligned by completed-cycle offset without per-user comparisons
+	myCycles, err := s.computeUserBudgetHistory(me, ref, months)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "计算历史预算结余失败")
+		return
+	}
+	var partnerCycles []userCycleHistory
+	if partner != nil {
+		partnerCycles, err = s.computeUserBudgetHistory(partner, ref, months)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "计算伴侣历史预算结余失败")
+			return
+		}
+	}
+
+	totalLen := len(myCycles)
+	if len(partnerCycles) > totalLen {
+		totalLen = len(partnerCycles)
+	}
+	if totalLen > months {
+		totalLen = months
+	}
+
+	items := make([]models.BudgetHistoryItem, 0, totalLen)
+	for i := 0; i < totalLen; i++ {
+		hasMy := i < len(myCycles)
+		hasPartner := i < len(partnerCycles)
+		if hasMy && !hasPartner {
+			items = append(items, buildBudgetHistoryItem(myCycles[i], false, catMeta))
+			continue
+		}
+		if !hasMy && hasPartner {
+			items = append(items, buildBudgetHistoryItem(partnerCycles[i], false, catMeta))
+			continue
+		}
+
+		a := myCycles[i]
+		b := partnerCycles[i]
+		merged := userCycleHistory{
+			CycleStart:       a.CycleStart,
+			CycleEnd:         a.CycleEnd,
+			CycleStartDay:    a.CycleStartDay,
+			TotalBudgetCents: a.TotalBudgetCents + b.TotalBudgetCents,
+			TotalSpentCents:  a.TotalSpentCents + b.TotalSpentCents,
+			IsEstimated:      a.IsEstimated || b.IsEstimated,
+			BudgetByCat:      make(map[string]int64),
+			SpentByCat:       make(map[string]int64),
+		}
+		for k, v := range a.BudgetByCat {
+			merged.BudgetByCat[k] += v
+		}
+		for k, v := range b.BudgetByCat {
+			merged.BudgetByCat[k] += v
+		}
+		for k, v := range a.SpentByCat {
+			merged.SpentByCat[k] += v
+		}
+		for k, v := range b.SpentByCat {
+			merged.SpentByCat[k] += v
+		}
+		diffCycles := a.CycleStart != b.CycleStart || a.CycleEnd != b.CycleEnd
+		items = append(items, buildBudgetHistoryItem(merged, diffCycles, catMeta))
+	}
+
+	writeJSON(w, http.StatusOK, summarizeBudgetHistory("both", months, items))
+}
+

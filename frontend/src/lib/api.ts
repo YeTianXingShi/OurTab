@@ -1,5 +1,6 @@
 import type {
   AuthStatus,
+  BudgetHistoryResponse,
   BudgetSummary,
   CalendarDaySummary,
   Category,
@@ -185,6 +186,10 @@ export const api = {
     const sp = new URLSearchParams({ view })
     if (date) sp.set('date', date)
     return request<BudgetSummary>(`/api/budgets/summary?${sp.toString()}`, { signal })
+  },
+  getBudgetHistory: (view: ViewScope, months: 6 | 12 = 6, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({ view, months: String(months) })
+    return request<BudgetHistoryResponse>(`/api/budgets/history?${sp.toString()}`, { signal })
   },
   saveBudgets: (body: {
     totalBudgetCents: number

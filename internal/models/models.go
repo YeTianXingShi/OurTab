@@ -66,6 +66,34 @@ type BudgetSummary struct {
 	CategoryBudgets     []CategoryBudgetItem `json:"categoryBudgets"`
 }
 
+type BudgetHistoryItem struct {
+	CycleStart            string               `json:"cycleStart"`
+	CycleEnd              string               `json:"cycleEnd"`
+	CycleStartDay         int                  `json:"cycleStartDay"`
+	HasBudget             bool                 `json:"hasBudget"`
+	TotalBudgetCents      int64                `json:"totalBudgetCents"`
+	TotalSpentCents       int64                `json:"totalSpentCents"`
+	RemainingCents        int64                `json:"remainingCents"` // >0 surplus, <0 overspend, 0 when !HasBudget
+	UsagePercent          float64              `json:"usagePercent"`
+	IsOverBudget          bool                 `json:"isOverBudget"`
+	IsEstimated           bool                 `json:"isEstimated"`
+	DifferentCycles       bool                 `json:"differentCycles,omitempty"`
+	CategoryBudgets       []CategoryBudgetItem `json:"categoryBudgets"`
+	UnallocatedSpentCents int64                `json:"unallocatedSpentCents"`
+}
+
+type BudgetHistoryResponse struct {
+	ViewScope                string              `json:"viewScope"` // "mine" | "partner" | "both"
+	Months                   int                 `json:"months"`
+	BudgetedCycles           int                 `json:"budgetedCycles"`
+	WithinBudgetCycles       int                 `json:"withinBudgetCycles"`
+	OverBudgetCycles         int                 `json:"overBudgetCycles"`
+	CumulativeBudgetCents    int64               `json:"cumulativeBudgetCents"`
+	CumulativeSpentCents     int64               `json:"cumulativeSpentCents"`
+	CumulativeRemainingCents int64               `json:"cumulativeRemainingCents"`
+	Cycles                   []BudgetHistoryItem `json:"cycles"`
+}
+
 type RecurringRule struct {
 	ID            string `json:"id"`
 	UserID        string `json:"userId"`

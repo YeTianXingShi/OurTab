@@ -2227,5 +2227,85 @@ button {
   border-top: 1px solid var(--border);
 }
 
+/* ---------- Budget Surplus Review ---------- */
+.pill-income {
+  background: var(--income-soft);
+  color: var(--income);
+}
 
+.pill-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 
+.pill-estimated {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.budget-last-cycle-strip {
+  margin-top: 14px;
+  width: 100%;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.budget-last-cycle-strip:hover {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+
+.budget-history-row {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.16s ease;
+}
+
+.budget-history-row.expanded {
+  border-color: var(--border-strong);
+}
+
+.budget-history-trigger {
+  width: 100%;
+  padding: 13px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  transition: background-color 0.15s ease;
+}
+
+.budget-history-trigger:hover {
+  background: var(--surface-hover);
+}
+
+.budget-history-detail {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.budget-unallocated-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  font-size: 13px;
+}

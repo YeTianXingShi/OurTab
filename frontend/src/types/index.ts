@@ -78,6 +78,34 @@ export interface BudgetSummary {
   categoryBudgets: CategoryBudgetItem[]
 }
 
+export interface BudgetHistoryItem {
+  cycleStart: string
+  cycleEnd: string
+  cycleStartDay: number
+  hasBudget: boolean
+  totalBudgetCents: number
+  totalSpentCents: number
+  remainingCents: number
+  usagePercent: number
+  isOverBudget: boolean
+  isEstimated: boolean
+  differentCycles?: boolean
+  categoryBudgets: CategoryBudgetItem[]
+  unallocatedSpentCents: number
+}
+
+export interface BudgetHistoryResponse {
+  viewScope: ViewScope
+  months: number
+  budgetedCycles: number
+  withinBudgetCycles: number
+  overBudgetCycles: number
+  cumulativeBudgetCents: number
+  cumulativeSpentCents: number
+  cumulativeRemainingCents: number
+  cycles: BudgetHistoryItem[]
+}
+
 export type RecurringFrequency = 'day' | 'week' | 'month' | 'year'
 export type PendingRecurringStatus = 'upcoming' | 'due' | 'overdue'
 

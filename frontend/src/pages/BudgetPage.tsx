@@ -1,7 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Check, CheckCircle2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import {
+  AlertCircle,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  History,
+  Info,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
 import { api, isAbortError } from '../lib/api'
-import type { BudgetSummary } from '../types'
+import type { BudgetHistoryItem, BudgetHistoryResponse, BudgetSummary } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
 import { formatMoney } from '../lib/format'
@@ -12,6 +26,8 @@ interface DraftCatBudget {
   categoryId: string
   yuan: string
 }
+
+type BudgetSubTab = 'current' | 'history'
 
 function parseYuanToCents(raw: string): number {
   const v = parseFloat(raw)
@@ -24,17 +40,115 @@ function centsToInput(cents: number): string {
   return Number.isInteger(yuan) ? String(yuan) : yuan.toFixed(2)
 }
 
+function formatCycleTitle(item: Pick<BudgetHistoryItem, 'cycleStart'>): string {
+  const [y, m, d] = item.cycleStart.split('-')
+  const monthNum = Number(m)
+  if (!y || Number.isNaN(monthNum)) return item.cycleStart
+  if (d === '01') {
+    return `${y}年${monthNum}月`
+  }
+  return `${y}年${monthNum}月周期`
+}
+
+function formatCycleRangeShort(item: Pick<BudgetHistoryItem, 'cycleStart' | 'cycleEnd'>): string {
+  if (item.cycleStart.slice(0, 4) === item.cycleEnd.slice(0, 4)) {
+    return `${item.cycleStart.slice(5)} ~ ${item.cycleEnd.slice(5)}`
+  }
+  return `${item.cycleStart} ~ ${item.cycleEnd}`
+}
+
+function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
+  if (!item.hasBudget) {
+    return (
+      <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+        该周期未设置月度预算，共支出 <strong className="num" style={{ color: 'var(--text)' }}>{formatMoney(item.totalSpentCents)}</strong>
+      </div>
+    )
+  }
+
+  if (item.categoryBudgets.length === 0) {
+    return (
+      <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+        该周期未配置分类子预算
+      </div>
+    )
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {item.categoryBudgets.map((cb) => {
+        const pct = cb.budgetCents > 0 ? Math.min(100, (cb.spentCents / cb.budgetCents) * 100) : 0
+        const over = cb.remainCents < 0
+        return (
+          <div key={cb.categoryId} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13.5 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
+                <CategoryIcon name={cb.categoryIcon} size={15} color={cb.categoryColor} />
+                {cb.categoryName}
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                <span className="num" style={{ color: 'var(--text-muted)' }}>
+                  已花 {formatMoney(cb.spentCents)} / {formatMoney(cb.budgetCents)}
+                </span>
+                <span
+                  className="num"
+                  style={{
+                    fontWeight: 700,
+                    color: over ? 'var(--danger)' : 'var(--income)',
+                  }}
+                >
+                  {over ? `超支 ${formatMoney(Math.abs(cb.remainCents))}` : `结余 ${formatMoney(cb.remainCents)}`}
+                </span>
+              </span>
+            </div>
+            <div className="progress-track" style={{ height: 6, margin: 0 }}>
+              <div
+                className={`progress-fill ${over ? 'over' : pct >= 80 ? 'warn' : ''}`}
+                style={{ width: `${pct}%`, backgroundColor: over ? undefined : cb.categoryColor }}
+              />
+            </div>
+          </div>
+        )
+      })}
+
+      {item.unallocatedSpentCents > 0 && (
+        <div className="budget-unallocated-row">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            <Info size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+            <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>未分配预算支出</span>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>（未设子预算的分类汇总）</span>
+          </div>
+          <span className="num" style={{ fontWeight: 700, color: 'var(--text)' }}>
+            已花 {formatMoney(item.unallocatedSpentCents)}
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function BudgetPage() {
   const { refreshMe } = useAuth()
   const { viewScope, categories, dataVersion, bumpDataVersion, toast } = useApp()
+
+  const [subTab, setSubTab] = useState<BudgetSubTab>('current')
+  const [historyMonths, setHistoryMonths] = useState<6 | 12>(6)
+
   const [summary, setSummary] = useState<BudgetSummary | null>(null)
+  const [history, setHistory] = useState<BudgetHistoryResponse | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(true)
+  const [expandedCycles, setExpandedCycles] = useState<Record<string, boolean>>({})
+
   const [totalYuan, setTotalYuan] = useState('')
   const [cycleStartDay, setCycleStartDay] = useState(1)
   const [catDrafts, setCatDrafts] = useState<DraftCatBudget[]>([])
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [historyError, setHistoryError] = useState('')
+
   const dirtyRef = useRef(false)
-  const abortRef = useRef<AbortController | null>(null)
+  const summaryAbortRef = useRef<AbortController | null>(null)
+  const historyAbortRef = useRef<AbortController | null>(null)
 
   const expenseCategories = useMemo(
     () => categories.filter((c) => c.type === 'expense' && !c.isArchived),
@@ -43,12 +157,13 @@ export function BudgetPage() {
 
   useEffect(() => {
     dirtyRef.current = false
+    setExpandedCycles({})
   }, [viewScope])
 
   const loadSummary = useCallback(async () => {
-    abortRef.current?.abort()
+    summaryAbortRef.current?.abort()
     const controller = new AbortController()
-    abortRef.current = controller
+    summaryAbortRef.current = controller
     setLoadError('')
     try {
       const res = await api.getBudgetSummary(viewScope, undefined, controller.signal)
@@ -70,10 +185,35 @@ export function BudgetPage() {
     }
   }, [viewScope])
 
+  const loadHistory = useCallback(async () => {
+    historyAbortRef.current?.abort()
+    const controller = new AbortController()
+    historyAbortRef.current = controller
+    setHistoryLoading(true)
+    setHistoryError('')
+    try {
+      const res = await api.getBudgetHistory(viewScope, historyMonths, controller.signal)
+      if (controller.signal.aborted) return
+      setHistory(res)
+    } catch (err) {
+      if (isAbortError(err)) return
+      setHistoryError(err instanceof Error ? err.message : '加载预算结余历史失败')
+    } finally {
+      if (!controller.signal.aborted) {
+        setHistoryLoading(false)
+      }
+    }
+  }, [viewScope, historyMonths])
+
   useEffect(() => {
     void loadSummary()
-    return () => abortRef.current?.abort()
+    return () => summaryAbortRef.current?.abort()
   }, [loadSummary, dataVersion])
+
+  useEffect(() => {
+    void loadHistory()
+    return () => historyAbortRef.current?.abort()
+  }, [loadHistory, dataVersion])
 
   const totalBudgetCents = parseYuanToCents(totalYuan)
   const allocatedCents = useMemo(
@@ -93,7 +233,6 @@ export function BudgetPage() {
       return
     }
     dirtyRef.current = true
-    // Pre-fill remaining unallocated budget for effortless balancing
     const prefill = diffCents > 0 ? centsToInput(diffCents) : ''
     setCatDrafts((prev) => [...prev, { categoryId: next.id, yuan: prefill }])
   }
@@ -107,7 +246,6 @@ export function BudgetPage() {
       setCatDrafts((prev) => [...prev, { categoryId: otherCat.id, yuan: centsToInput(diffCents) }])
       return
     }
-    // If "其他" already exists, add remaining to it; else add to last item
     const targetIdx = otherCat
       ? catDrafts.findIndex((d) => d.categoryId === otherCat.id)
       : catDrafts.length - 1
@@ -178,11 +316,78 @@ export function BudgetPage() {
     }
   }
 
+  const toggleCycleRow = (cycleStart: string) => {
+    setExpandedCycles((prev) => ({ ...prev, [cycleStart]: !prev[cycleStart] }))
+  }
+
   const isReadOnly = viewScope !== 'mine'
+  const lastCycle = history && history.cycles.length > 0 ? history.cycles[0] : null
+  const earlierCycles = history && history.cycles.length > 1 ? history.cycles.slice(1) : []
+  const activeError = subTab === 'current' ? loadError : historyError
 
   return (
     <>
-      {loadError && (
+      {/* Top Sub-tab & Range Switcher */}
+      <section
+        className="card card-compact"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
+        }}
+      >
+        <div className="segmented" role="tablist" aria-label="预算页面切换">
+          <button
+            id="budget-subtab-current"
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'current'}
+            className={`segmented-btn ${subTab === 'current' ? 'active' : ''}`}
+            onClick={() => setSubTab('current')}
+          >
+            本月预算
+          </button>
+          <button
+            id="budget-subtab-history"
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'history'}
+            className={`segmented-btn ${subTab === 'history' ? 'active' : ''}`}
+            onClick={() => setSubTab('history')}
+          >
+            <History size={14} /> 结余复盘
+          </button>
+        </div>
+
+        {subTab === 'history' && (
+          <div className="segmented" role="tablist" aria-label="历史周期范围">
+            <button
+              id="budget-history-range-6"
+              type="button"
+              role="tab"
+              aria-selected={historyMonths === 6}
+              className={`segmented-btn ${historyMonths === 6 ? 'active' : ''}`}
+              onClick={() => setHistoryMonths(6)}
+            >
+              近 6 期
+            </button>
+            <button
+              id="budget-history-range-12"
+              type="button"
+              role="tab"
+              aria-selected={historyMonths === 12}
+              className={`segmented-btn ${historyMonths === 12 ? 'active' : ''}`}
+              onClick={() => setHistoryMonths(12)}
+            >
+              近 12 期
+            </button>
+          </div>
+        )}
+      </section>
+
+      {activeError && (
         <div
           className="card card-compact"
           role="alert"
@@ -198,268 +403,611 @@ export function BudgetPage() {
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-            <AlertCircle size={15} /> {loadError}
+            <AlertCircle size={15} /> {activeError}
           </span>
-          <button type="button" className="btn btn-sm btn-secondary" onClick={() => void loadSummary()}>
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={() => void (subTab === 'current' ? loadSummary() : loadHistory())}
+          >
             <RefreshCw size={13} /> 重试
           </button>
         </div>
       )}
 
-      {summary && (
-        <section className="card budget-hero">
-          <div className="section-header" style={{ marginBottom: 8 }}>
-            <div>
-              <h1 className="section-title" style={{ fontSize: 18 }}>
-                {viewScope === 'mine' ? '我的月度预算' : viewScope === 'partner' ? 'TA 的月度预算' : '双方合并预算'}
-              </h1>
-              <div className="section-subtitle">
-                本周期 {summary.cycleStart} ~ {summary.cycleEnd}（剩余 {summary.daysLeft} 天，不结转上月余额）
-              </div>
-            </div>
-          </div>
-
-          <div className="stats-summary-grid" style={{ marginTop: 12 }}>
-            <div className="kpi-card">
-              <div className="kpi-label">总预算</div>
-              <div className="kpi-value num">
-                {summary.totalBudgetCents > 0 ? formatMoney(summary.totalBudgetCents) : '未设置'}
-              </div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">本周期已花</div>
-              <div className="kpi-value num">{formatMoney(summary.totalSpentCents)}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">剩余可用</div>
-              <div
-                className="kpi-value num"
-                style={{ color: summary.remainingCents < 0 ? 'var(--danger)' : 'var(--income)' }}
-              >
-                {summary.totalBudgetCents > 0 ? formatMoney(summary.remainingCents) : '--'}
-              </div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">日均可花</div>
-              <div className="kpi-value num">
-                {summary.totalBudgetCents > 0 ? formatMoney(summary.dailyAvailableCents) : '--'}
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {isReadOnly ? (
-        <section className="card">
-          <div className="section-header">
-            <h2 className="section-title">分类子预算进度</h2>
-            <span className="pill pill-readonly">只读查看</span>
-          </div>
-          {!summary || summary.categoryBudgets.length === 0 ? (
-            <div className="empty-state" style={{ padding: 20 }}>暂无分类子预算</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {summary.categoryBudgets.map((cb) => {
-                const pct = cb.budgetCents > 0 ? Math.min(100, (cb.spentCents / cb.budgetCents) * 100) : 0
-                const over = cb.remainCents < 0
-                return (
-                  <div key={cb.categoryId} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                        <CategoryIcon name={cb.categoryIcon} size={16} color={cb.categoryColor} />
-                        {cb.categoryName}
-                      </span>
-                      <span className="num" style={{ color: over ? 'var(--danger)' : 'var(--text-secondary)' }}>
-                        已花 {formatMoney(cb.spentCents)} / {formatMoney(cb.budgetCents)}
-                      </span>
-                    </div>
-                    <div className="progress-track" style={{ height: 7, margin: 0 }}>
-                      <div
-                        className={`progress-fill ${over ? 'over' : pct >= 80 ? 'warn' : ''}`}
-                        style={{ width: `${pct}%`, backgroundColor: over ? undefined : cb.categoryColor }}
-                      />
-                    </div>
+      {subTab === 'current' ? (
+        <>
+          {summary && (
+            <section className="card budget-hero">
+              <div className="section-header" style={{ marginBottom: 8 }}>
+                <div>
+                  <h1 className="section-title" style={{ fontSize: 18 }}>
+                    {viewScope === 'mine' ? '我的月度预算' : viewScope === 'partner' ? 'TA 的月度预算' : '双方合并预算'}
+                  </h1>
+                  <div className="section-subtitle">
+                    本周期 {summary.cycleStart} ~ {summary.cycleEnd}（剩余 {summary.daysLeft} 天，不结转上月余额）
                   </div>
-                )
-              })}
-            </div>
-          )}
-        </section>
-      ) : (
-        <form onSubmit={handleSave} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <div className="section-header" style={{ marginBottom: 0 }}>
-            <h2 className="section-title">配置我的个人预算</h2>
-            <span className="section-subtitle">每记一笔支出实时扣减可用额度</span>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
-            <div className="field">
-              <label className="field-label" htmlFor="budget-total-input">
-                每月总预算（元）
-              </label>
-              <input
-                id="budget-total-input"
-                className="input num"
-                type="number"
-                inputMode="decimal"
-                min="0"
-                step="0.01"
-                placeholder="例如 5000"
-                value={totalYuan}
-                onChange={(e) => {
-                  dirtyRef.current = true
-                  setTotalYuan(e.target.value)
-                }}
-              />
-            </div>
-
-            <div className="field">
-              <span className="field-label">每月预算起始日</span>
-              <DayOfMonthPicker
-                id="budget-cycle-day"
-                value={cycleStartDay}
-                maxDay={28}
-                title="选择每月预算起始日"
-                subtitle="例如设置为发薪日 15 号，周期按每月 15 号至次月 14 号计算"
-                showNaturalMonthHint
-                onChange={(nextDay) => {
-                  dirtyRef.current = true
-                  setCycleStartDay(nextDay)
-                }}
-              />
-            </div>
-          </div>
-
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 16 }}>
-            <div className="section-header">
-              <div>
-                <h3 className="section-title" style={{ fontSize: 15 }}>分类子预算（可选）</h3>
-                <div className="section-subtitle">设置后，各项分类子预算累计必须等于月度总预算</div>
+                </div>
               </div>
-              <button type="button" id="add-cat-budget-btn" className="btn btn-secondary btn-sm" onClick={addCatDraft}>
-                <Plus size={14} /> 添加分类预算
-              </button>
-            </div>
 
-            {catDrafts.length === 0 ? (
-              <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>
-                暂未设置分类子预算，点击右上角按需分配月度总预算
+              <div className="stats-summary-grid" style={{ marginTop: 12 }}>
+                <div className="kpi-card">
+                  <div className="kpi-label">总预算</div>
+                  <div className="kpi-value num">
+                    {summary.totalBudgetCents > 0 ? formatMoney(summary.totalBudgetCents) : '未设置'}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">本周期已花</div>
+                  <div className="kpi-value num">{formatMoney(summary.totalSpentCents)}</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">剩余可用</div>
+                  <div
+                    className="kpi-value num"
+                    style={{ color: summary.remainingCents < 0 ? 'var(--danger)' : 'var(--income)' }}
+                  >
+                    {summary.totalBudgetCents > 0 ? formatMoney(summary.remainingCents) : '--'}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">日均可花</div>
+                  <div className="kpi-value num">
+                    {summary.totalBudgetCents > 0 ? formatMoney(summary.dailyAvailableCents) : '--'}
+                  </div>
+                </div>
               </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {/* Live allocation balance banner */}
-                <div
-                  style={{
-                    padding: '10px 13px',
-                    borderRadius: 12,
-                    background: subBudgetBalanced
-                      ? 'var(--income-soft)'
-                      : diffCents < 0
-                        ? 'var(--danger-soft)'
-                        : 'var(--warning-soft)',
-                    color: subBudgetBalanced
-                      ? 'var(--income)'
-                      : diffCents < 0
-                        ? 'var(--danger)'
-                        : 'var(--warning)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: 8,
-                    fontSize: 13,
-                    fontWeight: 600,
-                  }}
+
+              {lastCycle && (
+                <button
+                  id="budget-last-cycle-strip"
+                  type="button"
+                  className="budget-last-cycle-strip"
+                  onClick={() => setSubTab('history')}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                    {subBudgetBalanced ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-                    <span className="num">
-                      {subBudgetBalanced
-                        ? `已全部分配：${formatMoney(allocatedCents)} = 月度总预算 ${formatMoney(totalBudgetCents)}`
-                        : totalBudgetCents <= 0
-                          ? '请先填写大于 0 的月度总预算'
-                          : diffCents > 0
-                            ? `已分配 ${formatMoney(allocatedCents)}，还差 ${formatMoney(diffCents)} 才能等于月度总预算`
-                            : diffCents < 0
-                              ? `已分配 ${formatMoney(allocatedCents)}，超出月度总预算 ${formatMoney(Math.abs(diffCents))}`
-                              : '存在金额为空或 0 的分类项，请填写或移除'}
-                    </span>
-                  </div>
-                  {diffCents > 0 && totalBudgetCents > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-secondary"
-                      onClick={fillRemainingToOther}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
+                    <span
+                      className={`pill ${
+                        !lastCycle.hasBudget
+                          ? 'pill-readonly'
+                          : lastCycle.isOverBudget
+                            ? 'pill-danger'
+                            : 'pill-income'
+                      }`}
                     >
-                      <Sparkles size={13} /> 剩余填入「其他」
-                    </button>
-                  )}
+                      上周期 · {formatCycleTitle(lastCycle)}
+                    </span>
+                    <span className="num" style={{ fontWeight: 600 }}>
+                      {!lastCycle.hasBudget ? (
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          未设预算 · 支出 {formatMoney(lastCycle.totalSpentCents)}
+                        </span>
+                      ) : lastCycle.isOverBudget ? (
+                        <span style={{ color: 'var(--danger)' }}>
+                          超支 {formatMoney(Math.abs(lastCycle.remainingCents))}
+                        </span>
+                      ) : (
+                        <span style={{ color: 'var(--income)' }}>
+                          结余 {formatMoney(lastCycle.remainingCents)}
+                        </span>
+                      )}
+                    </span>
+                    {lastCycle.isEstimated && (
+                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>（按当前预算估算）</span>
+                    )}
+                  </div>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      color: 'var(--primary)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    查看复盘 <ChevronRight size={14} />
+                  </span>
+                </button>
+              )}
+            </section>
+          )}
+
+          {isReadOnly ? (
+            <section className="card">
+              <div className="section-header">
+                <h2 className="section-title">分类子预算进度</h2>
+                <span className="pill pill-readonly">只读查看</span>
+              </div>
+              {!summary || summary.categoryBudgets.length === 0 ? (
+                <div className="empty-state" style={{ padding: 20 }}>暂无分类子预算</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  {summary.categoryBudgets.map((cb) => {
+                    const pct = cb.budgetCents > 0 ? Math.min(100, (cb.spentCents / cb.budgetCents) * 100) : 0
+                    const over = cb.remainCents < 0
+                    return (
+                      <div key={cb.categoryId} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                            <CategoryIcon name={cb.categoryIcon} size={16} color={cb.categoryColor} />
+                            {cb.categoryName}
+                          </span>
+                          <span className="num" style={{ color: over ? 'var(--danger)' : 'var(--text-secondary)' }}>
+                            已花 {formatMoney(cb.spentCents)} / {formatMoney(cb.budgetCents)}
+                          </span>
+                        </div>
+                        <div className="progress-track" style={{ height: 7, margin: 0 }}>
+                          <div
+                            className={`progress-fill ${over ? 'over' : pct >= 80 ? 'warn' : ''}`}
+                            style={{ width: `${pct}%`, backgroundColor: over ? undefined : cb.categoryColor }}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          ) : (
+            <form onSubmit={handleSave} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <div className="section-header" style={{ marginBottom: 0 }}>
+                <h2 className="section-title">配置我的个人预算</h2>
+                <span className="section-subtitle">每记一笔支出实时扣减可用额度</span>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
+                <div className="field">
+                  <label className="field-label" htmlFor="budget-total-input">
+                    每月总预算（元）
+                  </label>
+                  <input
+                    id="budget-total-input"
+                    className="input num"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    placeholder="例如 5000"
+                    value={totalYuan}
+                    onChange={(e) => {
+                      dirtyRef.current = true
+                      setTotalYuan(e.target.value)
+                    }}
+                  />
                 </div>
 
-                {catDrafts.map((draft, idx) => {
-                  const usedByOthers = new Set(
-                    catDrafts.filter((_, i) => i !== idx).map((d) => d.categoryId),
-                  )
-                  return (
-                    <div
-                      key={`${draft.categoryId}-${idx}`}
-                      style={{ display: 'grid', gridTemplateColumns: '1fr 122px 38px', gap: 8, alignItems: 'center' }}
-                    >
-                      <CategoryPicker
-                        value={draft.categoryId}
-                        categories={expenseCategories}
-                        disabledIds={usedByOthers}
-                        title="选择子预算分类"
-                        onChange={(nextId) => {
-                          dirtyRef.current = true
-                          setCatDrafts((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, categoryId: nextId } : item)),
-                          )
-                        }}
-                      />
-                      <input
-                        className="input num"
-                        type="number"
-                        inputMode="decimal"
-                        min="0"
-                        step="0.01"
-                        placeholder="金额（元）"
-                        value={draft.yuan}
-                        onChange={(e) => {
-                          dirtyRef.current = true
-                          setCatDrafts((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, yuan: e.target.value } : item)),
-                          )
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        aria-label="删除该项"
-                        onClick={() => {
-                          dirtyRef.current = true
-                          setCatDrafts((prev) => prev.filter((_, i) => i !== idx))
-                        }}
-                      >
-                        <Trash2 size={16} style={{ color: 'var(--danger)' }} />
-                      </button>
-                    </div>
-                  )
-                })}
+                <div className="field">
+                  <span className="field-label">每月预算起始日</span>
+                  <DayOfMonthPicker
+                    id="budget-cycle-day"
+                    value={cycleStartDay}
+                    maxDay={28}
+                    title="选择每月预算起始日"
+                    subtitle="例如设置为发薪日 15 号，周期按每月 15 号至次月 14 号计算"
+                    showNaturalMonthHint
+                    onChange={(nextDay) => {
+                      dirtyRef.current = true
+                      setCycleStartDay(nextDay)
+                    }}
+                  />
+                </div>
               </div>
-            )}
-          </div>
 
-          <button
-            id="save-budget-btn"
-            type="submit"
-            className="btn btn-primary"
-            disabled={saving || !subBudgetBalanced}
-            style={{ alignSelf: 'flex-start' }}
-          >
-            <Check size={16} /> {saving ? '保存中...' : '保存预算配置'}
-          </button>
-        </form>
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 16 }}>
+                <div className="section-header">
+                  <div>
+                    <h3 className="section-title" style={{ fontSize: 15 }}>分类子预算（可选）</h3>
+                    <div className="section-subtitle">设置后，各项分类子预算累计必须等于月度总预算</div>
+                  </div>
+                  <button type="button" id="add-cat-budget-btn" className="btn btn-secondary btn-sm" onClick={addCatDraft}>
+                    <Plus size={14} /> 添加分类预算
+                  </button>
+                </div>
+
+                {catDrafts.length === 0 ? (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>
+                    暂未设置分类子预算，点击右上角按需分配月度总预算
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {/* Live allocation balance banner */}
+                    <div
+                      style={{
+                        padding: '10px 13px',
+                        borderRadius: 12,
+                        background: subBudgetBalanced
+                          ? 'var(--income-soft)'
+                          : diffCents < 0
+                            ? 'var(--danger-soft)'
+                            : 'var(--warning-soft)',
+                        color: subBudgetBalanced
+                          ? 'var(--income)'
+                          : diffCents < 0
+                            ? 'var(--danger)'
+                            : 'var(--warning)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        fontSize: 13,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                        {subBudgetBalanced ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                        <span className="num">
+                          {subBudgetBalanced
+                            ? `已全部分配：${formatMoney(allocatedCents)} = 月度总预算 ${formatMoney(totalBudgetCents)}`
+                            : totalBudgetCents <= 0
+                              ? '请先填写大于 0 的月度总预算'
+                              : diffCents > 0
+                                ? `已分配 ${formatMoney(allocatedCents)}，还差 ${formatMoney(diffCents)} 才能等于月度总预算`
+                                : diffCents < 0
+                                  ? `已分配 ${formatMoney(allocatedCents)}，超出月度总预算 ${formatMoney(Math.abs(diffCents))}`
+                                  : '存在金额为空或 0 的分类项，请填写或移除'}
+                        </span>
+                      </div>
+                      {diffCents > 0 && totalBudgetCents > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={fillRemainingToOther}
+                        >
+                          <Sparkles size={13} /> 剩余填入「其他」
+                        </button>
+                      )}
+                    </div>
+
+                    {catDrafts.map((draft, idx) => {
+                      const usedByOthers = new Set(
+                        catDrafts.filter((_, i) => i !== idx).map((d) => d.categoryId),
+                      )
+                      return (
+                        <div
+                          key={`${draft.categoryId}-${idx}`}
+                          style={{ display: 'grid', gridTemplateColumns: '1fr 122px 38px', gap: 8, alignItems: 'center' }}
+                        >
+                          <CategoryPicker
+                            value={draft.categoryId}
+                            categories={expenseCategories}
+                            disabledIds={usedByOthers}
+                            title="选择子预算分类"
+                            onChange={(nextId) => {
+                              dirtyRef.current = true
+                              setCatDrafts((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, categoryId: nextId } : item)),
+                              )
+                            }}
+                          />
+                          <input
+                            className="input num"
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="0.01"
+                            placeholder="金额（元）"
+                            value={draft.yuan}
+                            onChange={(e) => {
+                              dirtyRef.current = true
+                              setCatDrafts((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, yuan: e.target.value } : item)),
+                              )
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            aria-label="删除该项"
+                            onClick={() => {
+                              dirtyRef.current = true
+                              setCatDrafts((prev) => prev.filter((_, i) => i !== idx))
+                            }}
+                          >
+                            <Trash2 size={16} style={{ color: 'var(--danger)' }} />
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <button
+                id="save-budget-btn"
+                type="submit"
+                className="btn btn-primary"
+                disabled={saving || !subBudgetBalanced}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                <Check size={16} /> {saving ? '保存中...' : '保存预算配置'}
+              </button>
+            </form>
+          )}
+        </>
+      ) : (
+        /* ---------- Budget Surplus History Review Tab ---------- */
+        <>
+          {historyLoading && !history ? (
+            <div className="card empty-state">正在加载历史预算结余...</div>
+          ) : !history || history.cycles.length === 0 ? (
+            <div className="card empty-state" style={{ padding: '36px 20px' }}>
+              <CalendarClock size={34} strokeWidth={1.6} />
+              <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--text)' }}>暂无已结束的历史周期</div>
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', maxWidth: 340 }}>
+                当前周期结束后，这里会自动汇总每个历史周期的预算结余与超支情况（仅用于复盘，不结转到本月预算）。
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Cumulative KPI Summary */}
+              <section className="stats-summary-grid" aria-label="历史预算累计指标">
+                <div className="kpi-card">
+                  <div className="kpi-label">
+                    {history.budgetedCycles > 0 && history.cumulativeRemainingCents < 0 ? '累计超支' : '累计结余'}
+                  </div>
+                  <div
+                    className="kpi-value num"
+                    style={{
+                      color:
+                        history.budgetedCycles === 0
+                          ? 'var(--text-muted)'
+                          : history.cumulativeRemainingCents < 0
+                            ? 'var(--danger)'
+                            : 'var(--income)',
+                    }}
+                  >
+                    {history.budgetedCycles > 0
+                      ? formatMoney(history.cumulativeRemainingCents, true)
+                      : '--'}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">预算达标期数</div>
+                  <div className="kpi-value num">
+                    {history.budgetedCycles > 0
+                      ? `${history.withinBudgetCycles} / ${history.budgetedCycles} 期`
+                      : '--'}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">累计预算</div>
+                  <div className="kpi-value num">
+                    {history.budgetedCycles > 0 ? formatMoney(history.cumulativeBudgetCents) : '--'}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">累计支出</div>
+                  <div className="kpi-value num">
+                    {history.budgetedCycles > 0 ? formatMoney(history.cumulativeSpentCents) : '--'}
+                  </div>
+                </div>
+              </section>
+
+              {/* Highlighted Last Completed Cycle Card */}
+              {lastCycle && (
+                <section className="card budget-hero" aria-label="上周期预算结余">
+                  <div className="budget-hero-top" style={{ flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginBottom: 4 }}>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--primary)' }}>
+                          上个周期 · {formatCycleTitle(lastCycle)}
+                        </span>
+                        <span
+                          className={`pill ${
+                            !lastCycle.hasBudget
+                              ? 'pill-readonly'
+                              : lastCycle.isOverBudget
+                                ? 'pill-danger'
+                                : 'pill-income'
+                          }`}
+                        >
+                          {!lastCycle.hasBudget ? '未设预算' : lastCycle.isOverBudget ? '已超支' : '有结余'}
+                        </span>
+                        {lastCycle.isEstimated && (
+                          <span className="pill pill-estimated" title="该周期早于预算快照启用时间，按当前预算估算">
+                            按当前预算估算
+                          </span>
+                        )}
+                        {lastCycle.differentCycles && (
+                          <span className="pill pill-readonly">按双方各自周期合并</span>
+                        )}
+                      </div>
+
+                      <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                        周期 {lastCycle.cycleStart} ~ {lastCycle.cycleEnd}（纯复盘展示，不结转到本月）
+                      </div>
+                    </div>
+                  </div>
+
+                  {lastCycle.hasBudget ? (
+                    <>
+                      <div style={{ marginTop: 12 }}>
+                        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 500 }}>
+                          {lastCycle.isOverBudget ? '上周期超支金额' : '上周期结余金额'}
+                        </div>
+                        <div
+                          className={`budget-amount-main num ${lastCycle.isOverBudget ? 'over' : ''}`}
+                          style={{ color: lastCycle.isOverBudget ? 'var(--danger)' : 'var(--income)' }}
+                        >
+                          {formatMoney(lastCycle.remainingCents, true)}
+                        </div>
+                      </div>
+
+                      <div
+                        className="progress-track"
+                        role="progressbar"
+                        aria-valuenow={Math.min(100, Math.round(lastCycle.usagePercent))}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        <div
+                          className={`progress-fill ${
+                            lastCycle.isOverBudget ? 'over' : lastCycle.usagePercent >= 80 ? 'warn' : ''
+                          }`}
+                          style={{ width: `${Math.min(100, Math.max(0, lastCycle.usagePercent))}%` }}
+                        />
+                      </div>
+
+                      <div className="budget-stats-row">
+                        <div>
+                          <div className="budget-stat-label">当期预算</div>
+                          <div className="budget-stat-val num">{formatMoney(lastCycle.totalBudgetCents)}</div>
+                        </div>
+                        <div>
+                          <div className="budget-stat-label">实际支出</div>
+                          <div className="budget-stat-val num">{formatMoney(lastCycle.totalSpentCents)}</div>
+                        </div>
+                        <div>
+                          <div className="budget-stat-label">预算使用率</div>
+                          <div
+                            className="budget-stat-val num"
+                            style={{ color: lastCycle.isOverBudget ? 'var(--danger)' : 'var(--text)' }}
+                          >
+                            {lastCycle.usagePercent}%
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="budget-stats-row" style={{ marginTop: 14, gridTemplateColumns: 'repeat(2, 1fr)' }}>
+                      <div>
+                        <div className="budget-stat-label">当期预算</div>
+                        <div className="budget-stat-val" style={{ color: 'var(--text-muted)' }}>未设置</div>
+                      </div>
+                      <div>
+                        <div className="budget-stat-label">实际支出</div>
+                        <div className="budget-stat-val num">{formatMoney(lastCycle.totalSpentCents)}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  {lastCycle.hasBudget && (
+                    <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                        分类子预算结余明细
+                      </div>
+                      <CycleCategoryBreakdown item={lastCycle} />
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Earlier Historical Cycles Accordion List */}
+              {earlierCycles.length > 0 && (
+                <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div className="section-header" style={{ marginBottom: 0 }}>
+                    <div>
+                      <h2 className="section-title">更早历史周期</h2>
+                      <div className="section-subtitle">
+                        展示近 {history.cycles.length} 个已结束周期（未设预算周期不计入累计结余与达标数）
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {earlierCycles.map((item) => {
+                      const isExpanded = Boolean(expandedCycles[item.cycleStart])
+                      const clampedPct = Math.min(100, Math.max(0, item.usagePercent))
+                      return (
+                        <div
+                          key={item.cycleStart}
+                          className={`budget-history-row ${isExpanded ? 'expanded' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="budget-history-trigger"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleCycleRow(item.cycleStart)}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 700, fontSize: 14.5 }}>{formatCycleTitle(item)}</span>
+                                {item.isEstimated && (
+                                  <span className="pill pill-estimated" style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                                    估算
+                                  </span>
+                                )}
+                                {item.differentCycles && (
+                                  <span className="pill pill-readonly" style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                                    各自周期
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                                {formatCycleRangeShort(item)}
+                                {item.hasBudget ? ` · 已用 ${item.usagePercent}%` : ''}
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                              <div style={{ textAlign: 'right' }}>
+                                {item.hasBudget ? (
+                                  <>
+                                    <div
+                                      className="num"
+                                      style={{
+                                        fontWeight: 700,
+                                        fontSize: 14.5,
+                                        color: item.isOverBudget ? 'var(--danger)' : 'var(--income)',
+                                      }}
+                                    >
+                                      {item.isOverBudget
+                                        ? `超支 ${formatMoney(Math.abs(item.remainingCents))}`
+                                        : `结余 ${formatMoney(item.remainingCents)}`}
+                                    </div>
+                                    <div className="num" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                                      支 {formatMoney(item.totalSpentCents)} / {formatMoney(item.totalBudgetCents)}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text-muted)' }}>
+                                      未设预算
+                                    </div>
+                                    <div className="num" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                                      支出 {formatMoney(item.totalSpentCents)}
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                              <span style={{ color: 'var(--text-muted)', display: 'inline-flex' }}>
+                                {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                              </span>
+                            </div>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="budget-history-detail">
+                              {item.hasBudget && (
+                                <div className="progress-track" style={{ height: 7, margin: 0 }}>
+                                  <div
+                                    className={`progress-fill ${
+                                      item.isOverBudget ? 'over' : item.usagePercent >= 80 ? 'warn' : ''
+                                    }`}
+                                    style={{ width: `${clampedPct}%` }}
+                                  />
+                                </div>
+                              )}
+                              {item.isEstimated && (
+                                <div style={{ fontSize: 12, color: 'var(--warning)' }}>
+                                  该周期早于预算快照记录时间，预算基数按当前配置估算
+                                </div>
+                              )}
+                              <CycleCategoryBreakdown item={item} />
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </>
       )}
     </>
   )
