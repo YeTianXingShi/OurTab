@@ -1,5 +1,5 @@
 # Local data & secrets
-data/
+/data/
 .env
 *.db
 *.db-wal
