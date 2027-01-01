@@ -1,5 +1,14 @@
 import React, { useState } from 'react'
-import { HeartHandshake, KeyRound, LogIn, RefreshCw, UserPlus, WifiOff } from 'lucide-react'
+import {
+  ArrowsClockwise,
+  Eye,
+  EyeSlash,
+  Handshake,
+  Key,
+  SignIn,
+  UserPlus,
+  WifiSlash,
+} from '@phosphor-icons/react'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
 import { api } from '../lib/api'
@@ -16,6 +25,7 @@ export function SetupPage() {
   const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [inviteCode, setInviteCode] = useState('')
   const [avatar, setAvatar] = useState(isFirstSetup ? '🍑' : '🥑')
   const [busy, setBusy] = useState(false)
@@ -24,11 +34,11 @@ export function SetupPage() {
     return (
       <div className="auth-page">
         <div className="auth-card" style={{ textAlign: 'center', alignItems: 'center', gap: 14 }}>
-          <WifiOff size={32} style={{ color: 'var(--primary)' }} />
+          <WifiSlash size={32} weight="duotone" style={{ color: 'var(--primary)' }} aria-hidden="true" />
           <div>
-            <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>暂时无法连接到服务器</h1>
+            <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>无法连接服务器</h1>
             <p style={{ margin: '6px 0 0', fontSize: 13.5, color: 'var(--text-secondary)' }}>
-              当前处于离线状态或服务正在重启，请检查网络后重试。
+              当前离线或服务正在重启，请检查网络后重试。
             </p>
           </div>
           <button
@@ -44,7 +54,7 @@ export function SetupPage() {
               }
             }}
           >
-            <RefreshCw size={15} className={busy ? 'spin' : ''} /> {busy ? '连接中...' : '重新连接'}
+            <ArrowsClockwise size={15} weight="bold" className={busy ? 'spin' : ''} aria-hidden="true" /> {busy ? '连接中...' : '重新连接'}
           </button>
         </div>
       </div>
@@ -62,7 +72,7 @@ export function SetupPage() {
           password,
           avatar,
         })
-        toast('欢迎来到 OurTab！已为另一半生成配对邀请码')
+        toast('初始化完成，已生成伴侣配对码')
         await refreshMe()
       } else if (mode === 'join' && canJoin) {
         await api.join({
@@ -72,7 +82,7 @@ export function SetupPage() {
           password,
           avatar,
         })
-        toast('配对成功！开始一起记录生活吧')
+        toast('配对成功')
         await refreshMe()
       } else {
         await api.login({
@@ -96,15 +106,13 @@ export function SetupPage() {
           <img src="/favicon.svg" alt="OurTab" style={{ width: 58, height: 58, borderRadius: 18 }} />
           <div>
             <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              {isFirstSetup ? '初始化 OurTab' : mode === 'join' ? '使用配对码加入' : '登录 OurTab'}
+              {isFirstSetup ? '初始化 OurTab' : mode === 'join' ? '伴侣配对加入' : '登录 OurTab'}
             </h1>
-            <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--text-secondary)' }}>
-              {isFirstSetup
-                ? '创建第一位成员账号，完成后将自动生成一次性配对邀请码'
-                : mode === 'join'
-                  ? '输入另一半发给你的配对邀请码，开启双人账本'
-                  : '温暖简约的情侣双人记账与预算管理'}
-            </p>
+            {(isFirstSetup || mode === 'join') && (
+              <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                {isFirstSetup ? '创建首位账号后将生成一次性配对码' : '输入伴侣分享的一次性配对码'}
+              </p>
+            )}
           </div>
         </div>
 
@@ -117,7 +125,7 @@ export function SetupPage() {
               style={{ flex: 1, justifyContent: 'center' }}
               onClick={() => setMode('login')}
             >
-              <LogIn size={14} /> 已有账号登录
+              <SignIn size={14} weight="bold" aria-hidden="true" /> 登录
             </button>
             <button
               type="button"
@@ -126,7 +134,7 @@ export function SetupPage() {
               style={{ flex: 1, justifyContent: 'center' }}
               onClick={() => setMode('join')}
             >
-              <HeartHandshake size={14} /> 伴侣配对加入
+              <Handshake size={14} weight="bold" aria-hidden="true" /> 配对加入
             </button>
           </div>
         )}
@@ -139,7 +147,7 @@ export function SetupPage() {
               </label>
               <input
                 id="auth-invite"
-                className="input"
+                className="input num"
                 type="text"
                 placeholder="例如 ABCD-EFGH"
                 value={inviteCode}
@@ -151,7 +159,7 @@ export function SetupPage() {
 
           <div className="field">
             <label className="field-label" htmlFor="auth-username">
-              登录用户名
+              用户名
             </label>
             <input
               id="auth-username"
@@ -169,25 +177,27 @@ export function SetupPage() {
             <>
               <div className="field">
                 <label className="field-label" htmlFor="auth-displayname">
-                  展示昵称
+                  昵称
                 </label>
                 <input
                   id="auth-displayname"
                   className="input"
                   type="text"
-                  placeholder="给对方看的称呼，如 小桃"
+                  placeholder="如 小桃"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                 />
               </div>
 
               <div className="field">
-                <span className="field-label">选一个可爱头像</span>
+                <span className="field-label">头像</span>
                 <div className="emoji-picker">
                   {AVATAR_OPTIONS.map((em) => (
                     <button
                       key={em}
                       type="button"
+                      aria-label={`选择头像 ${em}`}
+                      aria-pressed={avatar === em}
                       className={`emoji-opt ${avatar === em ? 'selected' : ''}`}
                       onClick={() => setAvatar(em)}
                     >
@@ -203,41 +213,45 @@ export function SetupPage() {
             <label className="field-label" htmlFor="auth-password">
               密码
             </label>
-            <input
-              id="auth-password"
-              className="input"
-              type="password"
-              autoComplete={isFirstSetup || mode === 'join' ? 'new-password' : 'current-password'}
-              placeholder="至少 6 位"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={6}
-            />
+            <div className="password-input-wrap">
+              <input
+                id="auth-password"
+                className="input"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete={isFirstSetup || mode === 'join' ? 'new-password' : 'current-password'}
+                placeholder="至少 6 位"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                minLength={6}
+              />
+              <button
+                type="button"
+                className="password-toggle-btn"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                onClick={() => setShowPassword((v) => !v)}
+              >
+                {showPassword ? <EyeSlash size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+              </button>
+            </div>
           </div>
 
           <button id="auth-submit-btn" type="submit" className="btn btn-primary btn-block" disabled={busy}>
             {isFirstSetup ? (
               <>
-                <UserPlus size={16} /> {busy ? '初始化中...' : '创建首位成员'}
+                <UserPlus size={16} weight="bold" aria-hidden="true" /> {busy ? '初始化中...' : '创建首位成员'}
               </>
             ) : mode === 'join' ? (
               <>
-                <KeyRound size={16} /> {busy ? '配对加入中...' : '确认加入'}
+                <Key size={16} weight="bold" aria-hidden="true" /> {busy ? '加入中...' : '确认加入'}
               </>
             ) : (
               <>
-                <LogIn size={16} /> {busy ? '登录中...' : '登录'}
+                <SignIn size={16} weight="bold" aria-hidden="true" /> {busy ? '登录中...' : '登录'}
               </>
             )}
           </button>
         </form>
-
-        {!isFirstSetup && !canJoin && (
-          <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-            两位成员已全部注册完成，新用户注册入口已自动关闭
-          </div>
-        )}
       </div>
     </div>
   )

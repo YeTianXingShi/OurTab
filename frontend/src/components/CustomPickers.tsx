@@ -1,10 +1,54 @@
-import React, { useEffect, useMemo, useState } from 'react'
-import { Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, X } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  CalendarBlank,
+  CaretDoubleLeft,
+  CaretDoubleRight,
+  CaretDown,
+  CaretLeft,
+  CaretRight,
+  Check,
+  X,
+} from '@phosphor-icons/react'
 import type { Category } from '../types'
 import { CategoryIcon } from '../lib/icons'
 import { todayISO } from '../lib/format'
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
+
+/* ---------- Deterministic LIFO Escape Stack for Nested Modals ---------- */
+type EscapeEntry = { id: number; handler: () => void }
+const escapeStack: EscapeEntry[] = []
+let nextEscapeId = 1
+let escapeListenerBound = false
+
+function handleGlobalEscape(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || escapeStack.length === 0) return
+  const top = escapeStack[escapeStack.length - 1]
+  if (top) {
+    e.preventDefault()
+    e.stopPropagation()
+    top.handler()
+  }
+}
+
+export function useEscapeKey(active: boolean, handler: () => void) {
+  const handlerRef = useRef(handler)
+  handlerRef.current = handler
+
+  useEffect(() => {
+    if (!active) return
+    if (!escapeListenerBound) {
+      window.addEventListener('keydown', handleGlobalEscape, true)
+      escapeListenerBound = true
+    }
+    const id = nextEscapeId++
+    escapeStack.push({ id, handler: () => handlerRef.current() })
+    return () => {
+      const idx = escapeStack.findIndex((entry) => entry.id === id)
+      if (idx !== -1) escapeStack.splice(idx, 1)
+    }
+  }, [active])
+}
 
 function formatISO(date: Date): string {
   const y = date.getFullYear()
@@ -46,17 +90,7 @@ export function BottomPickerSheet({
   onClose: () => void
   children: React.ReactNode
 }) {
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
+  useEscapeKey(open, onClose)
 
   if (!open) return null
 
@@ -75,8 +109,8 @@ export function BottomPickerSheet({
             <div className="picker-title">{title}</div>
             {subtitle && <div className="picker-subtitle">{subtitle}</div>}
           </div>
-          <button type="button" className="btn-ghost" onClick={onClose} aria-label="关闭">
-            <X size={18} />
+          <button type="button" className="icon-btn-touch" onClick={onClose} aria-label="关闭">
+            <X size={18} weight="bold" aria-hidden="true" />
           </button>
         </div>
         <div className="picker-body">{children}</div>
@@ -158,7 +192,6 @@ export function DatePickerSheet({
 
   return (
     <BottomPickerSheet open={open} title={title} subtitle={subtitle} onClose={onClose}>
-      {/* Quick date pills */}
       {resolvedQuickPills.length > 0 && (
         <div className="picker-quick-row">
           {resolvedQuickPills.map((item) => (
@@ -177,37 +210,34 @@ export function DatePickerSheet({
         </div>
       )}
 
-      {/* Month & year header */}
       <div className="picker-month-bar">
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-          <button type="button" className="btn-ghost" onClick={() => stepMonth(-12)} aria-label="上一年">
-            <ChevronsLeft size={16} />
+          <button type="button" className="icon-btn-touch" onClick={() => stepMonth(-12)} aria-label="上一年">
+            <CaretDoubleLeft size={16} weight="bold" aria-hidden="true" />
           </button>
-          <button type="button" className="btn-ghost" onClick={() => stepMonth(-1)} aria-label="上个月">
-            <ChevronLeft size={18} />
+          <button type="button" className="icon-btn-touch" onClick={() => stepMonth(-1)} aria-label="上个月">
+            <CaretLeft size={18} weight="bold" aria-hidden="true" />
           </button>
         </div>
         <strong className="num" style={{ fontSize: 15 }}>
           {viewYear} 年 {viewMonth} 月
         </strong>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-          <button type="button" className="btn-ghost" onClick={() => stepMonth(1)} aria-label="下个月">
-            <ChevronRight size={18} />
+          <button type="button" className="icon-btn-touch" onClick={() => stepMonth(1)} aria-label="下个月">
+            <CaretRight size={18} weight="bold" aria-hidden="true" />
           </button>
-          <button type="button" className="btn-ghost" onClick={() => stepMonth(12)} aria-label="下一年">
-            <ChevronsRight size={16} />
+          <button type="button" className="icon-btn-touch" onClick={() => stepMonth(12)} aria-label="下一年">
+            <CaretDoubleRight size={16} weight="bold" aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* Weekdays */}
       <div className="picker-cal-weekdays">
         {WEEKDAYS.map((w) => (
           <div key={w}>{w}</div>
         ))}
       </div>
 
-      {/* Day cells */}
       <div className="picker-cal-grid">
         {cells.map((iso, idx) => {
           if (!iso) return <div key={`e-${idx}`} />
@@ -219,6 +249,8 @@ export function DatePickerSheet({
               key={iso}
               type="button"
               className={`picker-cal-cell num ${isSelected ? 'selected' : ''} ${isToday ? 'today' : ''}`}
+              aria-label={iso}
+              aria-pressed={isSelected}
               onClick={() => pick(iso)}
             >
               {dayNum}
@@ -280,10 +312,10 @@ export function DayOfMonthPicker({
         onClick={() => setOpen(true)}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-          <Calendar size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+          <CalendarBlank size={16} weight="duotone" style={{ color: 'var(--primary)', flexShrink: 0 }} aria-hidden="true" />
           <span className="picker-trigger-text">{displayText}</span>
         </span>
-        <ChevronDown size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+        <CaretDown size={15} weight="bold" style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
       </button>
 
       <BottomPickerSheet open={open} title={title} subtitle={subtitle} onClose={() => setOpen(false)}>
@@ -295,6 +327,7 @@ export function DayOfMonthPicker({
                 key={day}
                 type="button"
                 className={`picker-day-cell num ${selected ? 'selected' : ''}`}
+                aria-pressed={selected}
                 onClick={() => {
                   onChange(day)
                   setOpen(false)
@@ -359,7 +392,7 @@ export function CategoryPicker({
             </span>
           )}
         </span>
-        <ChevronDown size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+        <CaretDown size={15} weight="bold" style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
       </button>
 
       <BottomPickerSheet open={open} title={title} onClose={() => setOpen(false)}>
@@ -385,7 +418,9 @@ export function CategoryPicker({
                   <CategoryIcon name={cat.icon} size={16} color={cat.color} />
                 </span>
                 <span className="picker-cat-option-name">{cat.name}</span>
-                {isSelected && <Check size={15} style={{ color: 'var(--primary)', marginLeft: 'auto', flexShrink: 0 }} />}
+                {isSelected && (
+                  <Check size={16} weight="bold" style={{ color: 'var(--primary)', marginLeft: 'auto', flexShrink: 0 }} aria-hidden="true" />
+                )}
                 {isDisabled && <span className="picker-cat-used">已添加</span>}
               </button>
             )
@@ -412,17 +447,16 @@ export function ConfirmModal({
   options: ConfirmOptions | null
   onResolve: (accepted: boolean) => void
 }) {
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
+  const confirmBtnRef = useRef<HTMLButtonElement | null>(null)
+
+  useEscapeKey(Boolean(options), () => onResolve(false))
+
   useEffect(() => {
     if (!options) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onResolve(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [options, onResolve])
+    const target = options.danger ? cancelBtnRef.current : confirmBtnRef.current
+    target?.focus()
+  }, [options])
 
   if (!options) return null
 
@@ -438,10 +472,17 @@ export function ConfirmModal({
         <div className="confirm-title">{options.title}</div>
         {options.message && <div className="confirm-message">{options.message}</div>}
         <div className="confirm-actions">
-          <button type="button" className="btn btn-secondary" style={{ flex: 1 }} onClick={() => onResolve(false)}>
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            className="btn btn-secondary"
+            style={{ flex: 1 }}
+            onClick={() => onResolve(false)}
+          >
             {options.cancelText || '取消'}
           </button>
           <button
+            ref={confirmBtnRef}
             type="button"
             className={`btn ${options.danger ? 'btn-danger-solid' : 'btn-primary'}`}
             style={{ flex: 1 }}

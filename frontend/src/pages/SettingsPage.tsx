@@ -1,25 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  ArrowsClockwise,
   Bell,
-  Calendar,
-  CalendarClock,
+  CalendarBlank,
+  CalendarCheck,
+  CaretDown,
+  CaretUp,
   Check,
   Copy,
-  Lock,
-  LogOut,
+  Eye,
+  EyeSlash,
+  LockSimple,
   Moon,
   PauseCircle,
-  Pencil,
+  PencilSimple,
   PlayCircle,
   Plus,
-  RefreshCw,
+  SignOut,
   Sun,
-  Sunrise,
-  Trash2,
-  User as UserIcon,
+  SunHorizon,
+  Trash,
+  User,
   Users,
   X,
-} from 'lucide-react'
+  type IconProps,
+} from '@phosphor-icons/react'
 import { api } from '../lib/api'
 import type { RecurringFrequency, RecurringRule, TxScope, TxType } from '../types'
 import { useAuth } from '../context/AuthContext'
@@ -36,7 +41,7 @@ import {
   previewRecurringOccurrences,
 } from '../lib/recurring'
 import { AVATAR_OPTIONS, CategoryIcon } from '../lib/icons'
-import { CategoryPicker, DatePickerSheet } from '../components/CustomPickers'
+import { CategoryPicker, DatePickerSheet, useEscapeKey } from '../components/CustomPickers'
 import { SystemUpdateCard } from '../components/SystemUpdateCard'
 
 export function SettingsPage() {
@@ -48,7 +53,9 @@ export function SettingsPage() {
   const [avatar, setAvatar] = useState(user?.avatar || '🍑')
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
+  const [showPasswords, setShowPasswords] = useState(false)
   const [savingProfile, setSavingProfile] = useState(false)
+  const [categoriesExpanded, setCategoriesExpanded] = useState(false)
 
   // Recurring rules
   const [rules, setRules] = useState<RecurringRule[]>([])
@@ -156,16 +163,7 @@ export function SettingsPage() {
     }
   }, [recAvailableCats, recCatId])
 
-  useEffect(() => {
-    if (!recFormOpen || startDatePickerOpen || endDatePickerOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setRecFormOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [recFormOpen, startDatePickerOpen, endDatePickerOpen])
+  useEscapeKey(recFormOpen, () => setRecFormOpen(false))
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -347,12 +345,23 @@ export function SettingsPage() {
     }
   }
 
+  const handleLogout = async () => {
+    const ok = await confirmDialog({
+      title: '退出登录？',
+      message: '退出后需重新输入账号密码登录。',
+      confirmText: '退出登录',
+      danger: true,
+    })
+    if (!ok) return
+    await logout()
+  }
+
   return (
     <>
       {/* 1. Profile & Partner */}
       <section className="card">
         <h1 className="section-title" style={{ fontSize: 17, marginBottom: 14 }}>
-          个人资料与伴侣状态
+          个人资料
         </h1>
 
         <div
@@ -371,18 +380,15 @@ export function SettingsPage() {
         >
           {partner ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontSize: 22 }}>{partner.avatar}</span>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 14 }}>已与 {partner.displayName} 配对</div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>双人成员已就位，注册入口已自动关闭</div>
-              </div>
+              <span style={{ fontSize: 22 }} aria-hidden="true">{partner.avatar}</span>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>已与 {partner.displayName} 配对</div>
             </div>
           ) : (
             <>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 14 }}>等待另一半加入</div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>等待伴侣加入</div>
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  一次性配对邀请码：<strong className="num">{inviteCode || '暂无'}</strong>
+                  一次性配对码：<strong className="num">{inviteCode || '暂无'}</strong>
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
@@ -394,11 +400,11 @@ export function SettingsPage() {
                       toast('已复制配对码')
                     }}
                   >
-                    <Copy size={13} /> 复制
+                    <Copy size={13} weight="bold" aria-hidden="true" /> 复制
                   </button>
                 )}
                 <button className="btn btn-sm btn-secondary" onClick={handleRegenerateInvite}>
-                  <RefreshCw size={13} /> 刷新
+                  <ArrowsClockwise size={13} weight="bold" aria-hidden="true" /> 刷新
                 </button>
               </div>
             </>
@@ -407,7 +413,7 @@ export function SettingsPage() {
 
         <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="field">
-            <label className="field-label" htmlFor="profile-name">展示昵称</label>
+            <label className="field-label" htmlFor="profile-name">昵称</label>
             <input
               id="profile-name"
               className="input"
@@ -424,6 +430,8 @@ export function SettingsPage() {
                 <button
                   key={em}
                   type="button"
+                  aria-label={`选择头像 ${em}`}
+                  aria-pressed={avatar === em}
                   className={`emoji-opt ${avatar === em ? 'selected' : ''}`}
                   onClick={() => setAvatar(em)}
                 >
@@ -435,32 +443,52 @@ export function SettingsPage() {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
             <div className="field">
-              <label className="field-label" htmlFor="profile-old-pw">修改密码（可选：原密码）</label>
-              <input
-                id="profile-old-pw"
-                className="input"
-                type="password"
-                placeholder="不改密码留空即可"
-                value={oldPassword}
-                onChange={(e) => setOldPassword(e.target.value)}
-              />
+              <label className="field-label" htmlFor="profile-old-pw">原密码（改密时填写）</label>
+              <div className="password-input-wrap">
+                <input
+                  id="profile-old-pw"
+                  className="input"
+                  type={showPasswords ? 'text' : 'password'}
+                  placeholder="不改留空"
+                  value={oldPassword}
+                  onChange={(e) => setOldPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showPasswords ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShowPasswords((v) => !v)}
+                >
+                  {showPasswords ? <EyeSlash size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                </button>
+              </div>
             </div>
             <div className="field">
               <label className="field-label" htmlFor="profile-new-pw">新密码</label>
-              <input
-                id="profile-new-pw"
-                className="input"
-                type="password"
-                placeholder="至少 6 位"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
+              <div className="password-input-wrap">
+                <input
+                  id="profile-new-pw"
+                  className="input"
+                  type={showPasswords ? 'text' : 'password'}
+                  placeholder="至少 6 位"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showPasswords ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShowPasswords((v) => !v)}
+                >
+                  {showPasswords ? <EyeSlash size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                </button>
+              </div>
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
             <button type="submit" className="btn btn-primary btn-sm" disabled={savingProfile}>
-              <Check size={15} /> {savingProfile ? '保存中...' : '保存资料'}
+              <Check size={15} weight="bold" aria-hidden="true" /> {savingProfile ? '保存中...' : '保存资料'}
             </button>
           </div>
         </form>
@@ -479,30 +507,31 @@ export function SettingsPage() {
         >
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>外观主题</div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
-              成都今日 {sunInfo.sunriseLabel} 日出 · {sunInfo.sunsetLabel} 日落
-              {theme === 'auto' ? `（当前自动：${resolvedTheme === 'dark' ? '夜间模式' : '日间模式'}）` : ''}
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }} className="num">
+              成都 {sunInfo.sunriseLabel} 日出 · {sunInfo.sunsetLabel} 日落
+              {theme === 'auto' ? `（${resolvedTheme === 'dark' ? '夜间' : '日间'}）` : ''}
             </div>
           </div>
 
           <div className="segmented" aria-label="外观主题">
             {(
               [
-                { id: 'auto', label: '自动（成都）', icon: Sunrise },
+                { id: 'auto', label: '自动', icon: SunHorizon },
                 { id: 'light', label: '浅色', icon: Sun },
                 { id: 'dark', label: '深色', icon: Moon },
-              ] as { id: ThemeMode; label: string; icon: React.ComponentType<{ size?: number }> }[]
+              ] as { id: ThemeMode; label: string; icon: React.ComponentType<IconProps> }[]
             ).map((t) => {
               const Icon = t.icon
+              const active = theme === t.id
               return (
                 <button
                   key={t.id}
                   id={`theme-opt-${t.id}`}
                   type="button"
-                  className={`segmented-btn ${theme === t.id ? 'active' : ''}`}
+                  className={`segmented-btn ${active ? 'active' : ''}`}
                   onClick={() => setTheme(t.id)}
                 >
-                  <Icon size={13} /> {t.label}
+                  <Icon size={14} weight={active ? 'fill' : 'regular'} aria-hidden="true" /> {t.label}
                 </button>
               )
             })}
@@ -515,40 +544,39 @@ export function SettingsPage() {
         <div className="rec-card-header">
           <div className="rec-card-header-top">
             <h2 className="section-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <CalendarClock size={17} style={{ color: 'var(--primary)' }} />
-              我的固定周期账单
+              <CalendarCheck size={18} weight="duotone" style={{ color: 'var(--primary)' }} aria-hidden="true" />
+              固定周期账单
               {rules.length > 0 && <span className="rec-count-badge num">{rules.length}</span>}
             </h2>
             <button id="add-recurring-btn" type="button" className="rec-add-btn" onClick={openNewRule}>
-              <Plus size={14} /> 新增规则
+              <Plus size={14} weight="bold" aria-hidden="true" /> 新增
             </button>
           </div>
-          <div className="section-subtitle">
-            支持按天/周/月/年与提前提醒，到期在首页待确认，绝不自动扣预算
-          </div>
+          <div className="section-subtitle">到期在首页待确认，不自动扣预算</div>
         </div>
 
         {rules.length === 0 ? (
           <div className="rec-empty-state">
             <div className="rec-empty-icon">
-              <CalendarClock size={20} />
+              <CalendarCheck size={20} weight="duotone" aria-hidden="true" />
             </div>
-            <div className="rec-empty-title">还没有固定周期账单</div>
+            <div className="rec-empty-title">暂无固定周期账单</div>
             <div className="rec-empty-desc">
-              可添加季付房租、年费会员或每月发薪提醒，到期在首页一键确认入账
+              适合房租、会员续费或发薪提醒
             </div>
           </div>
         ) : (
           <div className="rec-rule-list">
             {rules.map((r) => {
               const isMuted = !r.active || r.ended
-              const catColor = r.categoryColor || '#7C5CDB'
+              const catColor = r.categoryColor || 'var(--primary)'
+              const badgeBg = r.categoryColor ? `${r.categoryColor}1F` : 'var(--primary-soft)'
               const subNote = r.note && r.note !== r.title ? ` · ${r.note}` : ''
               return (
                 <div key={r.id} className={`rec-rule-card ${isMuted ? 'is-muted' : ''}`}>
                   <div className="rec-rule-top">
                     <div className="rec-rule-identity">
-                      <div className="cat-badge" style={{ backgroundColor: `${catColor}1F` }}>
+                      <div className="cat-badge" style={{ backgroundColor: badgeBg }}>
                         <CategoryIcon name={r.categoryIcon} size={18} color={catColor} />
                       </div>
                       <div className="rec-rule-heading">
@@ -558,7 +586,7 @@ export function SettingsPage() {
                             {r.scope === 'shared' ? '公共' : '个人'}
                           </span>
                           {r.type === 'expense' && (r.amortizeMonths || 1) > 1 && (
-                            <span className="pill pill-amortize num">默认分摊 {r.amortizeMonths} 期</span>
+                            <span className="pill pill-amortize num">{r.amortizeMonths}期</span>
                           )}
                           {r.ended ? (
                             <span
@@ -594,23 +622,23 @@ export function SettingsPage() {
 
                   <div className="rec-rule-meta">
                     <span className="rec-meta-due num">
-                      <Calendar size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                      <CalendarBlank size={13} weight="bold" style={{ color: 'var(--primary)', flexShrink: 0 }} aria-hidden="true" />
                       {r.ended ? (
                         r.endDate ? (
                           <span>
                             已于 <strong>{r.endDate}</strong> 结束
                           </span>
                         ) : (
-                          <span>规则已结束</span>
+                          <span>已结束</span>
                         )
                       ) : r.nextDueDate ? (
                         <span>
-                          下次到期 <strong>{r.nextDueDate}</strong>
+                          下次 <strong>{r.nextDueDate}</strong>
                           {r.endDate ? ` · 至 ${r.endDate}` : ''}
                         </span>
                       ) : (
                         <span>
-                          起始日 <strong>{r.startDate}</strong>
+                          起始 <strong>{r.startDate}</strong>
                         </span>
                       )}
                     </span>
@@ -618,16 +646,16 @@ export function SettingsPage() {
                     {!r.ended &&
                       (r.advanceDays > 0 ? (
                         <span className="rec-meta-remind">
-                          <Bell size={11} /> 提前 {r.advanceDays} 天
+                          <Bell size={12} weight="bold" aria-hidden="true" /> 提前 {r.advanceDays} 天
                         </span>
                       ) : (
-                        <span className="rec-meta-remind subtle">到期当天提醒</span>
+                        <span className="rec-meta-remind subtle">当天提醒</span>
                       ))}
                   </div>
 
                   <div className="rec-rule-actions">
                     <div>
-                      {!r.ended ? (
+                      {!r.ended && (
                         <button
                           type="button"
                           className={`rec-action-btn ${!r.active ? 'primary-tint' : ''}`}
@@ -635,16 +663,14 @@ export function SettingsPage() {
                         >
                           {r.active ? (
                             <>
-                              <PauseCircle size={14} /> 暂停
+                              <PauseCircle size={14} weight="bold" aria-hidden="true" /> 暂停
                             </>
                           ) : (
                             <>
-                              <PlayCircle size={14} /> 恢复启用
+                              <PlayCircle size={14} weight="bold" aria-hidden="true" /> 恢复
                             </>
                           )}
                         </button>
-                      ) : (
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>规则已到期</span>
                       )}
                     </div>
                     <div className="rec-rule-actions-right">
@@ -653,7 +679,7 @@ export function SettingsPage() {
                         className="rec-action-btn subtle-filled"
                         onClick={() => openEditRule(r)}
                       >
-                        <Pencil size={13} /> 编辑
+                        <PencilSimple size={13} weight="bold" aria-hidden="true" /> 编辑
                       </button>
                       <button
                         type="button"
@@ -661,7 +687,7 @@ export function SettingsPage() {
                         onClick={() => deleteRule(r)}
                         aria-label="删除"
                       >
-                        <Trash2 size={13} /> 删除
+                        <Trash size={13} weight="bold" aria-hidden="true" /> 删除
                       </button>
                     </div>
                   </div>
@@ -683,18 +709,18 @@ export function SettingsPage() {
               <div className="picker-handle" aria-hidden="true" />
               <div className="rec-sheet-header">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <CalendarClock size={17} style={{ color: 'var(--primary)' }} />
+                  <CalendarCheck size={18} weight="duotone" style={{ color: 'var(--primary)' }} aria-hidden="true" />
                   <strong style={{ fontSize: 15.5 }}>
-                    {editingRule ? '编辑周期账单' : '新增固定周期账单'}
+                    {editingRule ? '编辑周期账单' : '新增周期账单'}
                   </strong>
                 </div>
                 <button
                   type="button"
-                  className="btn-ghost"
+                  className="icon-btn-touch"
                   onClick={() => setRecFormOpen(false)}
                   aria-label="关闭"
                 >
-                  <X size={18} />
+                  <X size={18} weight="bold" aria-hidden="true" />
                 </button>
               </div>
 
@@ -706,7 +732,7 @@ export function SettingsPage() {
                   {/* Type & Scope */}
                   <div className="rec-form-grid">
                     <div className="field">
-                      <span className="field-label">收支类型</span>
+                      <span className="field-label">类型</span>
                       <div className="segmented" style={{ width: '100%' }} role="radiogroup" aria-label="收支类型">
                         <button
                           type="button"
@@ -728,7 +754,7 @@ export function SettingsPage() {
                     </div>
 
                     <div className="field">
-                      <span className="field-label">账单归属</span>
+                      <span className="field-label">归属</span>
                       <div
                         className="segmented"
                         style={{ width: '100%' }}
@@ -741,7 +767,7 @@ export function SettingsPage() {
                           style={{ flex: 1, justifyContent: 'center' }}
                           onClick={() => setRecScope('personal')}
                         >
-                          <UserIcon size={13} /> 个人
+                          <User size={13} weight={recScope === 'personal' ? 'fill' : 'regular'} aria-hidden="true" /> 个人
                         </button>
                         <button
                           type="button"
@@ -749,7 +775,7 @@ export function SettingsPage() {
                           style={{ flex: 1, justifyContent: 'center' }}
                           onClick={() => setRecScope('shared')}
                         >
-                          <Users size={13} /> 公共
+                          <Users size={13} weight={recScope === 'shared' ? 'fill' : 'regular'} aria-hidden="true" /> 公共
                         </button>
                       </div>
                     </div>
@@ -759,12 +785,12 @@ export function SettingsPage() {
                   <div className="rec-form-grid">
                     <div className="field">
                       <label className="field-label" htmlFor="rec-title-input">
-                        账单名称
+                        名称
                       </label>
                       <input
                         id="rec-title-input"
                         className="input"
-                        placeholder="如 房租 / 年费会员"
+                        placeholder="如 房租 / 会员"
                         value={recTitle}
                         onChange={(e) => setRecTitle(e.target.value)}
                         required
@@ -790,7 +816,7 @@ export function SettingsPage() {
 
                   {/* Category */}
                   <div className="field">
-                    <span className="field-label">{recType === 'expense' ? '支出分类' : '收入来源'}</span>
+                    <span className="field-label">{recType === 'expense' ? '分类' : '收入来源'}</span>
                     <CategoryPicker
                       value={recCatId}
                       categories={recAvailableCats}
@@ -883,7 +909,7 @@ export function SettingsPage() {
                           onClick={() => setStartDatePickerOpen(true)}
                         >
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                            <Calendar size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                            <CalendarBlank size={15} weight="duotone" style={{ color: 'var(--primary)', flexShrink: 0 }} aria-hidden="true" />
                             <span className="picker-trigger-text num">
                               {recStartDate}
                               {recFreq === 'week' && recStartDate ? ` (${getWeekdayLabel(recStartDate)})` : ''}
@@ -919,7 +945,7 @@ export function SettingsPage() {
                               }
                             }}
                           >
-                            指定截止日
+                            指定截止
                           </button>
                         </div>
                       </div>
@@ -936,8 +962,8 @@ export function SettingsPage() {
                           onClick={() => setEndDatePickerOpen(true)}
                         >
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                            <Calendar size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                            <span className="picker-trigger-text num">{recEndDate || '请选择截止日期'}</span>
+                            <CalendarBlank size={15} weight="duotone" style={{ color: 'var(--primary)', flexShrink: 0 }} aria-hidden="true" />
+                            <span className="picker-trigger-text num">{recEndDate || '选择截止日期'}</span>
                           </span>
                         </button>
                         {recEndDateInvalid && (
@@ -960,7 +986,7 @@ export function SettingsPage() {
                           gap: 5,
                         }}
                       >
-                        <Bell size={12} /> 提前提醒（首页提前出现待确认）
+                        <Bell size={13} weight="bold" aria-hidden="true" /> 提前提醒
                       </span>
                       <div className="rec-inline-stepper">
                         <div className="rec-chip-row">
@@ -971,16 +997,15 @@ export function SettingsPage() {
                               className={`rec-chip ${parsedRecAdvance === d && recAdvanceDays === String(d) ? 'active' : ''}`}
                               onClick={() => setRecAdvanceDays(String(d))}
                             >
-                              {d === 0 ? '到期当天' : `提前 ${d} 天`}
+                              {d === 0 ? '当天' : `提前${d}天`}
                             </button>
                           ))}
                         </div>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>自定义</span>
                           <input
                             className="input num"
                             style={{
-                              width: 62,
+                              width: 58,
                               textAlign: 'center',
                               padding: '5px 6px',
                               fontSize: 13,
@@ -1003,12 +1028,10 @@ export function SettingsPage() {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
                         <div className="rec-block-label" style={{ marginBottom: 0 }}>
                           <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
-                            预算分摊（确认入账时默认按月分摊）
+                            默认预算分摊
                           </span>
                           <span className="num" style={{ fontSize: 12, color: 'var(--primary)' }}>
-                            {parsedRecAmortize > 1
-                              ? `默认分摊 ${parsedRecAmortize} 期`
-                              : '不分摊'}
+                            {parsedRecAmortize > 1 ? `${parsedRecAmortize} 期` : '不分摊'}
                           </span>
                         </div>
                         <div className="rec-inline-stepper">
@@ -1030,12 +1053,11 @@ export function SettingsPage() {
                             ))}
                           </div>
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>自定义</span>
                             <input
                               id="rec-amortize-input"
                               className="input num"
                               style={{
-                                width: 62,
+                                width: 58,
                                 textAlign: 'center',
                                 padding: '5px 6px',
                                 fontSize: 13,
@@ -1060,8 +1082,7 @@ export function SettingsPage() {
                   {recPreviewDates.length > 0 && (
                     <div className="rec-preview-box">
                       <div style={{ fontWeight: 600, fontSize: 12, color: 'var(--primary)' }}>
-                        接下来 {recPreviewDates.length} 次到期预览
-                        {parsedRecAdvance > 0 ? `（均提前 ${parsedRecAdvance} 天在首页提醒）` : ''}
+                        近 {recPreviewDates.length} 次到期预览
                       </div>
                       <div className="rec-preview-dates">
                         {recPreviewDates.map((item) => (
@@ -1081,7 +1102,7 @@ export function SettingsPage() {
                     <input
                       id="rec-note-input"
                       className="input"
-                      placeholder="默认使用账单名称"
+                      placeholder="默认使用名称"
                       value={recNote}
                       onChange={(e) => setRecNote(e.target.value)}
                     />
@@ -1097,7 +1118,7 @@ export function SettingsPage() {
                     取消
                   </button>
                   <button type="submit" className="btn btn-sm btn-primary" disabled={recEndDateInvalid}>
-                    <Check size={14} /> 保存规则
+                    <Check size={14} weight="bold" aria-hidden="true" /> 保存
                   </button>
                 </div>
               </form>
@@ -1109,7 +1130,7 @@ export function SettingsPage() {
           open={startDatePickerOpen}
           value={recStartDate}
           title="选择首次 / 下次到期日"
-          subtitle="周期将以此日期为基准顺延（遇小月自动顺延至月末）"
+          subtitle="周期将以此日期顺延（遇小月顺延至月末）"
           quickPills={[
             { label: '今天', iso: todayISO() },
             { label: '明天', iso: addDaysISO(todayISO(), 1) },
@@ -1123,7 +1144,6 @@ export function SettingsPage() {
           open={endDatePickerOpen}
           value={recEndDate || addMonthsISO(recStartDate || todayISO(), 12)}
           title="选择截止日期（含当日）"
-          subtitle="超过截止日期后不再产生新的提醒期次"
           quickPills={[
             { label: '半年后', iso: addMonthsISO(recStartDate || todayISO(), 6) },
             { label: '1 年后', iso: addMonthsISO(recStartDate || todayISO(), 12) },
@@ -1142,45 +1162,58 @@ export function SettingsPage() {
         />
       </section>
 
-      {/* 3. System Preset Categories Showcase (Read-only) */}
-      <section className="card">
-        <div className="section-header" style={{ marginBottom: 14 }}>
-          <div>
-            <h2 className="section-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Lock size={16} style={{ color: 'var(--primary)' }} />
-              系统分类一览
-            </h2>
-            <div className="section-subtitle">收支分类由系统统一预制（支出 {expenseCategories.length} 项 · 收入 {incomeCategories.length} 项），图标与色彩协调一致</div>
+      {/* 3. System Preset Categories Showcase (Collapsible, closed by default) */}
+      <section className="card card-compact">
+        <button
+          type="button"
+          className="collapse-card-trigger"
+          aria-expanded={categoriesExpanded}
+          onClick={() => setCategoriesExpanded((v) => !v)}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <LockSimple size={17} weight="duotone" style={{ color: 'var(--primary)' }} aria-hidden="true" />
+            <span className="section-title" style={{ fontSize: 15 }}>系统预制分类</span>
+            <span className="section-subtitle num">
+              支出 {expenseCategories.length} · 收入 {incomeCategories.length}
+            </span>
+          </span>
+          <span className="amortized-collapse-chevron">
+            {categoriesExpanded ? '收起' : '查看'}
+            {categoriesExpanded ? <CaretUp size={14} weight="bold" aria-hidden="true" /> : <CaretDown size={14} weight="bold" aria-hidden="true" />}
+          </span>
+        </button>
+
+        {categoriesExpanded && (
+          <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
+              支出分类
+            </div>
+            <div className="preset-cat-grid" style={{ marginBottom: 14 }}>
+              {expenseCategories.map((c) => (
+                <div key={c.id} className="preset-cat-chip">
+                  <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
+                    <CategoryIcon name={c.icon} size={17} color={c.color} />
+                  </div>
+                  <span className="preset-cat-name">{c.name}</span>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
+              收入分类
+            </div>
+            <div className="preset-cat-grid">
+              {incomeCategories.map((c) => (
+                <div key={c.id} className="preset-cat-chip">
+                  <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
+                    <CategoryIcon name={c.icon} size={17} color={c.color} />
+                  </div>
+                  <span className="preset-cat-name">{c.name}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
-
-        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
-          支出分类（系统预制 {expenseCategories.length} 项）
-        </div>
-        <div className="preset-cat-grid" style={{ marginBottom: 16 }}>
-          {expenseCategories.map((c) => (
-            <div key={c.id} className="preset-cat-chip">
-              <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
-                <CategoryIcon name={c.icon} size={16} color={c.color} />
-              </div>
-              <span className="preset-cat-name">{c.name}</span>
-            </div>
-          ))}
-        </div>
-
-        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
-          收入分类（系统预制 {incomeCategories.length} 项）
-        </div>
-        <div className="preset-cat-grid">
-          {incomeCategories.map((c) => (
-            <div key={c.id} className="preset-cat-chip">
-              <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
-                <CategoryIcon name={c.icon} size={16} color={c.color} />
-              </div>
-              <span className="preset-cat-name">{c.name}</span>
-            </div>
-          ))}
-        </div>
+        )}
       </section>
 
       {/* 4. Version & Hot Update */}
@@ -1188,8 +1221,8 @@ export function SettingsPage() {
 
       {/* 5. Logout */}
       <section style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <button id="logout-btn" className="btn btn-danger" onClick={logout}>
-          <LogOut size={16} /> 退出登录
+        <button id="logout-btn" className="btn btn-danger" onClick={() => void handleLogout()}>
+          <SignOut size={16} weight="bold" aria-hidden="true" /> 退出登录
         </button>
       </section>
     </>

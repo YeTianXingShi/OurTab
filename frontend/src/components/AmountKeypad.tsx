@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { Calendar, Delete } from 'lucide-react'
+import { Backspace, CalendarBlank } from '@phosphor-icons/react'
 import { evaluateAmountExpression } from '../lib/format'
 import { formatShortDateLabel } from './CustomPickers'
 
@@ -167,7 +167,7 @@ export function AmountKeypad({
           onOpenDatePicker()
         }}
       >
-        <Calendar size={14} />
+        <CalendarBlank size={15} weight="bold" aria-hidden="true" />
         <span>{dateLabel}</span>
       </button>
 
@@ -197,7 +197,7 @@ export function AmountKeypad({
         onPointerCancel={cancelBackspaceHold}
         onClick={handleBackspaceClick}
       >
-        <Delete size={19} />
+        <Backspace size={20} weight="regular" aria-hidden="true" />
       </button>
       <button
         type="button"

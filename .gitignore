@@ -15,7 +15,7 @@ internal/web/dist/*
 
 # Go binaries
 bin/
-ourtab
+/ourtab
 
 # Python bytecode cache (from agent skill scripts)
 __pycache__/

@@ -1,4 +1,4 @@
-import { CloudOff } from 'lucide-react'
+import { CloudSlash } from '@phosphor-icons/react'
 import type { Transaction } from '../types'
 import { formatMoney } from '../lib/format'
 import { CategoryIcon } from '../lib/icons'
@@ -16,20 +16,27 @@ export function TransactionItem({ tx, showOwner = false }: Props) {
 
   const isOwn = user?.id === tx.userId && !tx.pendingSync
   const imgUrl = tx.localImageUrl || (tx.imagePath ? `/api/uploads/${tx.imagePath}` : '')
+  const catColor = tx.categoryColor || 'var(--primary)'
+  const badgeBg = tx.categoryColor ? `${tx.categoryColor}1E` : 'var(--primary-soft)'
 
   return (
     <div
       className="tx-row"
+      role={isOwn ? 'button' : undefined}
+      tabIndex={isOwn ? 0 : undefined}
       style={{ cursor: isOwn ? 'pointer' : 'default' }}
       onClick={() => {
         if (isOwn) openEditSheet(tx)
       }}
+      onKeyDown={(e) => {
+        if (isOwn && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          openEditSheet(tx)
+        }
+      }}
     >
-      <div
-        className="cat-badge"
-        style={{ backgroundColor: `${tx.categoryColor || '#D97757'}1E` }}
-      >
-        <CategoryIcon name={tx.categoryIcon} size={19} color={tx.categoryColor || '#D97757'} />
+      <div className="cat-badge" style={{ backgroundColor: badgeBg }}>
+        <CategoryIcon name={tx.categoryIcon} size={20} color={catColor} />
       </div>
 
       <div className="tx-main">
@@ -40,7 +47,7 @@ export function TransactionItem({ tx, showOwner = false }: Props) {
           </span>
           {tx.type === 'expense' && (tx.amortizeMonths || 1) > 1 && (
             <span className="pill pill-amortize num">
-              分摊 {tx.amortizeMonths} 期 · {formatMoney(Math.floor(tx.amountCents / (tx.amortizeMonths || 1)))}/月
+              {tx.amortizeMonths}期 · {formatMoney(Math.floor(tx.amountCents / (tx.amortizeMonths || 1)))}/月
             </span>
           )}
           {showOwner && tx.userName && (
@@ -50,7 +57,7 @@ export function TransactionItem({ tx, showOwner = false }: Props) {
           )}
           {tx.pendingSync && (
             <span className="pill pill-pending">
-              <CloudOff size={11} /> 待同步
+              <CloudSlash size={11} weight="bold" aria-hidden="true" /> 待同步
             </span>
           )}
         </div>

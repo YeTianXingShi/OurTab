@@ -154,7 +154,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     root.style.colorScheme = resolvedTheme
     const meta = document.getElementById('theme-color-meta') as HTMLMetaElement | null
     if (meta) {
-      meta.content = resolvedTheme === 'dark' ? '#12101B' : '#F8F6FC'
+      meta.content = resolvedTheme === 'dark' ? '#110E1A' : '#F6F4FB'
     }
   }, [resolvedTheme])
 
@@ -176,7 +176,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await installPromptEvent.prompt()
       const choice = await installPromptEvent.userChoice
       if (choice.outcome === 'accepted') {
-        toast('已开始安装 OurTab 独立应用到主屏幕')
+        toast('已开始安装独立应用')
       }
     } catch {
       // ignore already-consumed prompt errors

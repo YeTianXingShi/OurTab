@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Calendar, CalendarClock, Check, X } from 'lucide-react'
+import { CalendarBlank, CalendarCheck, Check, X } from '@phosphor-icons/react'
 import type { PendingRecurringItem } from '../types'
 import { api } from '../lib/api'
 import { formatMoney, todayISO } from '../lib/format'
@@ -22,7 +22,7 @@ function itemKey(item: PendingRecurringItem): string {
 }
 
 export function PendingRecurringBanner({ items }: Props) {
-  const { toast, bumpDataVersion } = useApp()
+  const { toast, bumpDataVersion, confirmDialog } = useApp()
   const [editingKey, setEditingKey] = useState<string | null>(null)
   const [amountInput, setAmountInput] = useState('')
   const [dateInput, setDateInput] = useState('')
@@ -54,7 +54,7 @@ export function PendingRecurringBanner({ items }: Props) {
     if (useEdited && item.rule.type === 'expense') {
       const parsedMonths = parseInt(amortizeInput, 10)
       if (!Number.isFinite(parsedMonths) || parsedMonths < 1 || parsedMonths > 36) {
-        toast('分摊期数需在 1 至 36 个月之间', 'error')
+        toast('分摊期数需在 1–36 期之间', 'error')
         return
       }
       amortizeMonths = parsedMonths
@@ -75,25 +75,32 @@ export function PendingRecurringBanner({ items }: Props) {
       })
       toast(
         amortizeMonths > 1
-          ? `已确认入账：${item.rule.title}（分摊 ${amortizeMonths} 期）`
-          : `已确认入账：${item.rule.title}`,
+          ? `已入账：${item.rule.title}（${amortizeMonths}期）`
+          : `已入账：${item.rule.title}`,
       )
       setEditingKey(null)
       bumpDataVersion()
     } catch (err) {
-      toast(err instanceof Error ? err.message : '确认入账失败', 'error')
+      toast(err instanceof Error ? err.message : '入账失败', 'error')
     } finally {
       setBusyKey(null)
     }
   }
 
   const handleSkip = async (item: PendingRecurringItem) => {
-    const key = itemKey(item)
     const dueDate = itemDueDate(item)
+    const ok = await confirmDialog({
+      title: `跳过「${item.rule.title}」本期？`,
+      message: `跳过 ${dueDate} 期次后不计入账单与预算，下期将按计划提醒。`,
+      confirmText: '跳过本期',
+    })
+    if (!ok) return
+
+    const key = itemKey(item)
     setBusyKey(key)
     try {
       await api.skipRecurring(item.rule.id, dueDate, item.periodYm)
-      toast(`已跳过 ${dueDate} 期：${item.rule.title}`)
+      toast(`已跳过本期：${item.rule.title}`)
       setEditingKey(null)
       bumpDataVersion()
     } catch (err) {
@@ -107,38 +114,20 @@ export function PendingRecurringBanner({ items }: Props) {
     const dueDate = itemDueDate(item)
     if (item.status === 'upcoming') {
       return (
-        <span
-          className="pill"
-          style={{
-            background: 'var(--primary-soft)',
-            color: 'var(--primary)',
-          }}
-        >
-          {item.daysUntilDue} 天后到期
+        <span className="pill" style={{ background: 'var(--primary-soft)', color: 'var(--primary)' }}>
+          {item.daysUntilDue}天后到期
         </span>
       )
     }
     if (item.status === 'overdue') {
       return (
-        <span
-          className="pill"
-          style={{
-            background: 'var(--warning-soft)',
-            color: 'var(--warning)',
-          }}
-        >
+        <span className="pill" style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}>
           已逾期 ({dueDate.slice(5)})
         </span>
       )
     }
     return (
-      <span
-        className="pill"
-        style={{
-          background: 'var(--income-soft)',
-          color: 'var(--income)',
-        }}
-      >
+      <span className="pill" style={{ background: 'var(--income-soft)', color: 'var(--income)' }}>
         今日到期
       </span>
     )
@@ -146,15 +135,14 @@ export function PendingRecurringBanner({ items }: Props) {
 
   return (
     <section className="card card-compact" aria-label="待确认固定账单">
-      <div className="rec-card-header" style={{ marginBottom: 12 }}>
+      <div className="rec-card-header" style={{ marginBottom: 10 }}>
         <div className="rec-card-header-top">
           <h2 className="section-title" style={{ fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
-            <CalendarClock size={17} style={{ color: 'var(--primary)' }} />
+            <CalendarCheck size={18} weight="duotone" style={{ color: 'var(--primary)' }} aria-hidden="true" />
             待确认周期账单
             <span className="rec-count-badge num">{items.length}</span>
           </h2>
         </div>
-        <span className="section-subtitle">需手动确认才会入账扣预算</span>
       </div>
 
       <div className="rec-rule-list">
@@ -164,21 +152,15 @@ export function PendingRecurringBanner({ items }: Props) {
           const isEditing = editingKey === key
           const isBusy = busyKey === key
           const freqLabel = formatRecurringFrequencyLabel(item.rule)
-          const catColor = item.rule.categoryColor || '#7C5CDB'
+          const catColor = item.rule.categoryColor || 'var(--primary)'
+          const badgeBg = item.rule.categoryColor ? `${item.rule.categoryColor}1F` : 'var(--primary-soft)'
           const ruleAmortize = item.rule.type === 'expense' ? Math.max(1, item.rule.amortizeMonths || 1) : 1
           return (
             <div key={key} className="pending-rec-card">
               <div className="rec-rule-top">
                 <div className="rec-rule-identity">
-                  <div
-                    className="cat-badge"
-                    style={{
-                      width: 38,
-                      height: 38,
-                      backgroundColor: `${catColor}1F`,
-                    }}
-                  >
-                    <CategoryIcon name={item.rule.categoryIcon} size={17} color={catColor} />
+                  <div className="cat-badge" style={{ width: 38, height: 38, backgroundColor: badgeBg }}>
+                    <CategoryIcon name={item.rule.categoryIcon} size={18} color={catColor} />
                   </div>
                   <div className="rec-rule-heading">
                     <div className="rec-rule-title-row">
@@ -189,12 +171,12 @@ export function PendingRecurringBanner({ items }: Props) {
                         {item.rule.scope === 'shared' ? '公共' : '个人'}
                       </span>
                       {ruleAmortize > 1 && (
-                        <span className="pill pill-amortize num">分摊 {ruleAmortize} 期</span>
+                        <span className="pill pill-amortize num">{ruleAmortize}期</span>
                       )}
                       {renderStatusPill(item)}
                     </div>
                     <div className="rec-rule-sub num">
-                      {item.rule.categoryName} · 到期日 {dueDate}
+                      {item.rule.categoryName} · {dueDate}
                     </div>
                   </div>
                 </div>
@@ -217,6 +199,7 @@ export function PendingRecurringBanner({ items }: Props) {
                       inputMode="decimal"
                       step="0.01"
                       placeholder="金额（元）"
+                      aria-label="入账金额"
                       value={amountInput}
                       onChange={(e) => setAmountInput(e.target.value)}
                     />
@@ -227,9 +210,9 @@ export function PendingRecurringBanner({ items }: Props) {
                       onClick={() => setDatePickerOpen(true)}
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                        <Calendar size={14} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                        <CalendarBlank size={15} weight="duotone" style={{ color: 'var(--primary)', flexShrink: 0 }} aria-hidden="true" />
                         <span className="picker-trigger-text num">
-                          入账日：{formatShortDateLabel(dateInput || today)} ({(dateInput || today).slice(5)})
+                          {formatShortDateLabel(dateInput || today)} ({(dateInput || today).slice(5)})
                         </span>
                       </span>
                     </button>
@@ -255,6 +238,7 @@ export function PendingRecurringBanner({ items }: Props) {
                       style={{ background: 'var(--surface)' }}
                       type="text"
                       placeholder="备注"
+                      aria-label="备注"
                       value={noteInput}
                       onChange={(e) => setNoteInput(e.target.value)}
                     />
@@ -268,7 +252,7 @@ export function PendingRecurringBanner({ items }: Props) {
                       disabled={isBusy}
                       onClick={() => handleConfirm(item, true)}
                     >
-                      <Check size={14} /> 确认入账
+                      <Check size={14} weight="bold" aria-hidden="true" /> 确认入账
                     </button>
                   </div>
                 </div>
@@ -277,9 +261,9 @@ export function PendingRecurringBanner({ items }: Props) {
                   <button
                     className="btn btn-sm btn-ghost"
                     disabled={isBusy}
-                    onClick={() => handleSkip(item)}
+                    onClick={() => void handleSkip(item)}
                   >
-                    <X size={14} /> 跳过本期
+                    <X size={14} weight="bold" aria-hidden="true" /> 跳过本期
                   </button>
                   <button
                     className="btn btn-sm btn-secondary"
@@ -293,7 +277,7 @@ export function PendingRecurringBanner({ items }: Props) {
                     disabled={isBusy}
                     onClick={() => handleConfirm(item, false)}
                   >
-                    <Check size={14} /> 一键入账
+                    <Check size={14} weight="bold" aria-hidden="true" /> 一键入账
                   </button>
                 </div>
               )}

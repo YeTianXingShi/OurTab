@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertCircle,
-  CalendarClock,
+  ArrowsClockwise,
+  CalendarBlank,
+  CaretDown,
+  CaretRight,
+  CaretUp,
   Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  History,
+  CheckCircle,
+  ClockCounterClockwise,
   Info,
   Plus,
-  RefreshCw,
-  Sparkles,
-  Trash2,
-} from 'lucide-react'
+  Sparkle,
+  Trash,
+  WarningCircle,
+} from '@phosphor-icons/react'
 import { api, isAbortError } from '../lib/api'
 import type { BudgetHistoryItem, BudgetHistoryResponse, BudgetSummary } from '../types'
 import { useAuth } from '../context/AuthContext'
@@ -61,7 +61,7 @@ function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
   if (!item.hasBudget) {
     return (
       <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-        该周期未设置月度预算，共支出 <strong className="num" style={{ color: 'var(--text)' }}>{formatMoney(item.totalSpentCents)}</strong>
+        未设预算，支出 <strong className="num" style={{ color: 'var(--text)' }}>{formatMoney(item.totalSpentCents)}</strong>
       </div>
     )
   }
@@ -69,7 +69,7 @@ function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
   if (item.categoryBudgets.length === 0) {
     return (
       <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-        该周期未配置分类子预算
+        未配置分类子预算
       </div>
     )
   }
@@ -88,7 +88,7 @@ function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
                 <span className="num" style={{ color: 'var(--text-muted)' }}>
-                  已花 {formatMoney(cb.spentCents)} / {formatMoney(cb.budgetCents)}
+                  {formatMoney(cb.spentCents)} / {formatMoney(cb.budgetCents)}
                 </span>
                 <span
                   className="num"
@@ -97,7 +97,7 @@ function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
                     color: over ? 'var(--danger)' : 'var(--income)',
                   }}
                 >
-                  {over ? `超支 ${formatMoney(Math.abs(cb.remainCents))}` : `结余 ${formatMoney(cb.remainCents)}`}
+                  {over ? `超 ${formatMoney(Math.abs(cb.remainCents))}` : `余 ${formatMoney(cb.remainCents)}`}
                 </span>
               </span>
             </div>
@@ -114,12 +114,11 @@ function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
       {item.unallocatedSpentCents > 0 && (
         <div className="budget-unallocated-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-            <Info size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-            <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>未分配预算支出</span>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>（未设子预算的分类汇总）</span>
+            <Info size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
+            <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>未设子预算分类</span>
           </div>
           <span className="num" style={{ fontWeight: 700, color: 'var(--text)' }}>
-            已花 {formatMoney(item.unallocatedSpentCents)}
+            {formatMoney(item.unallocatedSpentCents)}
           </span>
         </div>
       )}
@@ -261,6 +260,12 @@ export function BudgetPage() {
     }
   }
 
+  const syncTotalToAllocated = () => {
+    if (allocatedCents <= 0) return
+    dirtyRef.current = true
+    setTotalYuan(centsToInput(allocatedCents))
+  }
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     const totalNum = totalYuan.trim() === '' ? 0 : parseFloat(totalYuan)
@@ -275,11 +280,11 @@ export function BudgetPage() {
     for (const d of catDrafts) {
       const cents = parseYuanToCents(d.yuan)
       if (cents <= 0) {
-        toast('请填写所有已添加分类子预算的金额（或删除空项）', 'error')
+        toast('请填写所有子预算金额（或移除空项）', 'error')
         return
       }
       if (seen.has(d.categoryId)) {
-        toast('存在重复的分类子预算，请调整后再保存', 'error')
+        toast('存在重复分类子预算', 'error')
         return
       }
       seen.add(d.categoryId)
@@ -288,12 +293,12 @@ export function BudgetPage() {
 
     if (parsedCats.length > 0) {
       if (targetTotalCents <= 0) {
-        toast('请先设置大于 0 的月度总预算', 'error')
+        toast('请先填写月度总预算', 'error')
         return
       }
       const sum = parsedCats.reduce((acc, item) => acc + item.budgetCents, 0)
       if (sum !== targetTotalCents) {
-        toast(`分类子预算累计（${formatMoney(sum)}）必须等于月度总预算（${formatMoney(targetTotalCents)}）`, 'error')
+        toast(`子预算合计 ${formatMoney(sum)} 需等于总预算 ${formatMoney(targetTotalCents)}`, 'error')
         return
       }
     }
@@ -309,9 +314,9 @@ export function BudgetPage() {
       setSummary(updated)
       await refreshMe()
       bumpDataVersion()
-      toast('预算设置已保存')
+      toast('预算已保存')
     } catch (err) {
-      toast(err instanceof Error ? err.message : '保存预算失败', 'error')
+      toast(err instanceof Error ? err.message : '保存失败', 'error')
     } finally {
       setSaving(false)
     }
@@ -358,7 +363,7 @@ export function BudgetPage() {
             className={`segmented-btn ${subTab === 'history' ? 'active' : ''}`}
             onClick={() => setSubTab('history')}
           >
-            <History size={14} /> 结余复盘
+            <ClockCounterClockwise size={14} weight="bold" aria-hidden="true" /> 结余复盘
           </button>
         </div>
 
@@ -404,14 +409,14 @@ export function BudgetPage() {
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-            <AlertCircle size={15} /> {activeError}
+            <WarningCircle size={16} weight="bold" aria-hidden="true" /> {activeError}
           </span>
           <button
             type="button"
             className="btn btn-sm btn-secondary"
             onClick={() => void (subTab === 'current' ? loadSummary() : loadHistory())}
           >
-            <RefreshCw size={13} /> 重试
+            <ArrowsClockwise size={13} weight="bold" aria-hidden="true" /> 重试
           </button>
         </div>
       )}
@@ -423,10 +428,10 @@ export function BudgetPage() {
               <div className="section-header" style={{ marginBottom: 8 }}>
                 <div>
                   <h1 className="section-title" style={{ fontSize: 18 }}>
-                    {viewScope === 'mine' ? '我的月度预算' : viewScope === 'partner' ? 'TA 的月度预算' : '双方合并预算'}
+                    {viewScope === 'mine' ? '我的预算' : viewScope === 'partner' ? 'TA 的预算' : '双方汇总预算'}
                   </h1>
-                  <div className="section-subtitle">
-                    本周期 {summary.cycleStart} ~ {summary.cycleEnd}（剩余 {summary.daysLeft} 天，不结转上月余额）
+                  <div className="section-subtitle num">
+                    {summary.cycleStart} ~ {summary.cycleEnd} · 剩 {summary.daysLeft} 天
                   </div>
                 </div>
               </div>
@@ -497,7 +502,7 @@ export function BudgetPage() {
                       )}
                     </span>
                     {lastCycle.isEstimated && (
-                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>（按当前预算估算）</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>（估算）</span>
                     )}
                   </div>
                   <span
@@ -511,7 +516,7 @@ export function BudgetPage() {
                       flexShrink: 0,
                     }}
                   >
-                    查看复盘 <ChevronRight size={14} />
+                    复盘 <CaretRight size={14} weight="bold" aria-hidden="true" />
                   </span>
                 </button>
               )}
@@ -531,12 +536,12 @@ export function BudgetPage() {
                   <span className="section-title" style={{ fontSize: 14.5 }}>本月分摊中</span>
                   <span className="rec-count-badge num">{summary.amortizedItems.length}</span>
                   <span className="section-subtitle num">
-                    计入本周期 {formatMoney(summary.amortizedSpentCents)}
+                    计入 {formatMoney(summary.amortizedSpentCents)}
                   </span>
                 </div>
                 <span className="amortized-collapse-chevron">
-                  {amortizedExpanded ? '收起' : '展开明细'}
-                  {amortizedExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  {amortizedExpanded ? '收起' : '展开'}
+                  {amortizedExpanded ? <CaretUp size={14} weight="bold" aria-hidden="true" /> : <CaretDown size={14} weight="bold" aria-hidden="true" />}
                 </span>
               </button>
 
@@ -545,7 +550,8 @@ export function BudgetPage() {
                   {summary.amortizedItems.map((item) => {
                     const tx = item.transaction
                     const isOwn = user?.id === tx.userId
-                    const catColor = tx.categoryColor || '#7C5CDB'
+                    const catColor = tx.categoryColor || 'var(--primary)'
+                    const badgeBg = tx.categoryColor ? `${tx.categoryColor}1E` : 'var(--primary-soft)'
                     return (
                       <div
                         key={tx.id}
@@ -562,8 +568,8 @@ export function BudgetPage() {
                           }
                         }}
                       >
-                        <div className="cat-badge" style={{ width: 34, height: 34, backgroundColor: `${catColor}1E` }}>
-                          <CategoryIcon name={tx.categoryIcon} size={16} color={catColor} />
+                        <div className="cat-badge" style={{ width: 34, height: 34, backgroundColor: badgeBg }}>
+                          <CategoryIcon name={tx.categoryIcon} size={17} color={catColor} />
                         </div>
                         <div className="amortized-item-main">
                           <div className="amortized-item-title">
@@ -571,7 +577,7 @@ export function BudgetPage() {
                               {tx.note || tx.categoryName || '分摊支出'}
                             </span>
                             <span className="pill pill-amortize num">
-                              第 {item.periodIndex}/{item.amortizeMonths} 期
+                              {item.periodIndex}/{item.amortizeMonths}期
                             </span>
                             {viewScope === 'both' && tx.userName && (
                               <span className="pill pill-personal">
@@ -580,14 +586,14 @@ export function BudgetPage() {
                             )}
                           </div>
                           <div className="amortized-item-sub num">
-                            {tx.categoryName} · 原单 {tx.occurredOn} 实付 {formatMoney(tx.amountCents)}
+                            {tx.categoryName} · {tx.occurredOn} 实付 {formatMoney(tx.amountCents)}
                           </div>
                         </div>
                         <div className="amortized-item-right">
                           <span className="num" style={{ fontWeight: 700, fontSize: 14 }}>
                             -{formatMoney(item.periodAmountCents)}
                           </span>
-                          {isOwn && <ChevronRight size={14} style={{ color: 'var(--text-muted)' }} />}
+                          {isOwn && <CaretRight size={14} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />}
                         </div>
                       </div>
                     )
@@ -600,8 +606,8 @@ export function BudgetPage() {
           {isReadOnly ? (
             <section className="card">
               <div className="section-header">
-                <h2 className="section-title">分类子预算进度</h2>
-                <span className="pill pill-readonly">只读查看</span>
+                <h2 className="section-title">分类子预算</h2>
+                <span className="pill pill-readonly">只读</span>
               </div>
               {!summary || summary.categoryBudgets.length === 0 ? (
                 <div className="empty-state" style={{ padding: 20 }}>暂无分类子预算</div>
@@ -618,7 +624,7 @@ export function BudgetPage() {
                             {cb.categoryName}
                           </span>
                           <span className="num" style={{ color: over ? 'var(--danger)' : 'var(--text-secondary)' }}>
-                            已花 {formatMoney(cb.spentCents)} / {formatMoney(cb.budgetCents)}
+                            {formatMoney(cb.spentCents)} / {formatMoney(cb.budgetCents)}
                           </span>
                         </div>
                         <div className="progress-track" style={{ height: 7, margin: 0 }}>
@@ -636,14 +642,13 @@ export function BudgetPage() {
           ) : (
             <form onSubmit={handleSave} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
               <div className="section-header" style={{ marginBottom: 0 }}>
-                <h2 className="section-title">配置我的个人预算</h2>
-                <span className="section-subtitle">每记一笔支出实时扣减可用额度</span>
+                <h2 className="section-title">预算配置</h2>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
                 <div className="field">
                   <label className="field-label" htmlFor="budget-total-input">
-                    每月总预算（元）
+                    月度总预算（元）
                   </label>
                   <input
                     id="budget-total-input"
@@ -662,13 +667,13 @@ export function BudgetPage() {
                 </div>
 
                 <div className="field">
-                  <span className="field-label">每月预算起始日</span>
+                  <span className="field-label">预算起始日</span>
                   <DayOfMonthPicker
                     id="budget-cycle-day"
                     value={cycleStartDay}
                     maxDay={28}
-                    title="选择每月预算起始日"
-                    subtitle="例如设置为发薪日 15 号，周期按每月 15 号至次月 14 号计算"
+                    title="选择预算起始日"
+                    subtitle="如设为发薪日 15 号，周期为每月 15 号至次月 14 号"
                     showNaturalMonthHint
                     onChange={(nextDay) => {
                       dirtyRef.current = true
@@ -682,18 +687,14 @@ export function BudgetPage() {
                 <div className="section-header">
                   <div>
                     <h3 className="section-title" style={{ fontSize: 15 }}>分类子预算（可选）</h3>
-                    <div className="section-subtitle">设置后，各项分类子预算累计必须等于月度总预算</div>
+                    <div className="section-subtitle">添加后，各项合计须等于月度总预算</div>
                   </div>
                   <button type="button" id="add-cat-budget-btn" className="btn btn-secondary btn-sm" onClick={addCatDraft}>
-                    <Plus size={14} /> 添加分类预算
+                    <Plus size={14} weight="bold" aria-hidden="true" /> 添加分类
                   </button>
                 </div>
 
-                {catDrafts.length === 0 ? (
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>
-                    暂未设置分类子预算，点击右上角按需分配月度总预算
-                  </div>
-                ) : (
+                {catDrafts.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {/* Live allocation balance banner */}
                     <div
@@ -720,17 +721,21 @@ export function BudgetPage() {
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                        {subBudgetBalanced ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                        {subBudgetBalanced ? (
+                          <CheckCircle size={16} weight="fill" aria-hidden="true" />
+                        ) : (
+                          <WarningCircle size={16} weight="fill" aria-hidden="true" />
+                        )}
                         <span className="num">
                           {subBudgetBalanced
-                            ? `已全部分配：${formatMoney(allocatedCents)} = 月度总预算 ${formatMoney(totalBudgetCents)}`
+                            ? `已全部分配 ${formatMoney(allocatedCents)}`
                             : totalBudgetCents <= 0
-                              ? '请先填写大于 0 的月度总预算'
+                              ? '请先填写大于 0 的总预算'
                               : diffCents > 0
-                                ? `已分配 ${formatMoney(allocatedCents)}，还差 ${formatMoney(diffCents)} 才能等于月度总预算`
+                                ? `已分配 ${formatMoney(allocatedCents)}，还差 ${formatMoney(diffCents)}`
                                 : diffCents < 0
-                                  ? `已分配 ${formatMoney(allocatedCents)}，超出月度总预算 ${formatMoney(Math.abs(diffCents))}`
-                                  : '存在金额为空或 0 的分类项，请填写或移除'}
+                                  ? `已分配 ${formatMoney(allocatedCents)}，超出 ${formatMoney(Math.abs(diffCents))}`
+                                  : '请填写或移除金额为 0 的分类'}
                         </span>
                       </div>
                       {diffCents > 0 && totalBudgetCents > 0 && (
@@ -739,7 +744,16 @@ export function BudgetPage() {
                           className="btn btn-sm btn-secondary"
                           onClick={fillRemainingToOther}
                         >
-                          <Sparkles size={13} /> 剩余填入「其他」
+                          <Sparkle size={13} weight="bold" aria-hidden="true" /> 剩余填入「其他」
+                        </button>
+                      )}
+                      {diffCents < 0 && allocatedCents > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={syncTotalToAllocated}
+                        >
+                          <ArrowsClockwise size={13} weight="bold" aria-hidden="true" /> 同步为总预算
                         </button>
                       )}
                     </div>
@@ -771,7 +785,8 @@ export function BudgetPage() {
                             inputMode="decimal"
                             min="0"
                             step="0.01"
-                            placeholder="金额（元）"
+                            placeholder="金额"
+                            aria-label="分类子预算金额"
                             value={draft.yuan}
                             onChange={(e) => {
                               dirtyRef.current = true
@@ -782,14 +797,14 @@ export function BudgetPage() {
                           />
                           <button
                             type="button"
-                            className="btn-ghost"
+                            className="icon-btn-touch"
                             aria-label="删除该项"
                             onClick={() => {
                               dirtyRef.current = true
                               setCatDrafts((prev) => prev.filter((_, i) => i !== idx))
                             }}
                           >
-                            <Trash2 size={16} style={{ color: 'var(--danger)' }} />
+                            <Trash size={17} style={{ color: 'var(--danger)' }} aria-hidden="true" />
                           </button>
                         </div>
                       )
@@ -805,7 +820,7 @@ export function BudgetPage() {
                 disabled={saving || !subBudgetBalanced}
                 style={{ alignSelf: 'flex-start' }}
               >
-                <Check size={16} /> {saving ? '保存中...' : '保存预算配置'}
+                <Check size={16} weight="bold" aria-hidden="true" /> {saving ? '保存中...' : '保存预算'}
               </button>
             </form>
           )}
@@ -814,13 +829,13 @@ export function BudgetPage() {
         /* ---------- Budget Surplus History Review Tab ---------- */
         <>
           {historyLoading && !history ? (
-            <div className="card empty-state">正在加载历史预算结余...</div>
+            <div className="card empty-state">加载历史复盘中...</div>
           ) : !history || history.cycles.length === 0 ? (
             <div className="card empty-state" style={{ padding: '36px 20px' }}>
-              <CalendarClock size={34} strokeWidth={1.6} />
-              <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--text)' }}>暂无已结束的历史周期</div>
-              <div style={{ fontSize: 13, color: 'var(--text-muted)', maxWidth: 340 }}>
-                当前周期结束后，这里会自动汇总每个历史周期的预算结余与超支情况（仅用于复盘，不结转到本月预算）。
+              <CalendarBlank size={34} weight="duotone" aria-hidden="true" />
+              <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--text)' }}>暂无历史周期</div>
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', maxWidth: 320 }}>
+                周期结束后将在此汇总结余与超支（仅复盘展示，不结转至下期）。
               </div>
             </div>
           ) : (
@@ -848,7 +863,7 @@ export function BudgetPage() {
                   </div>
                 </div>
                 <div className="kpi-card">
-                  <div className="kpi-label">预算达标期数</div>
+                  <div className="kpi-label">达标期数</div>
                   <div className="kpi-value num">
                     {history.budgetedCycles > 0
                       ? `${history.withinBudgetCycles} / ${history.budgetedCycles} 期`
@@ -876,7 +891,7 @@ export function BudgetPage() {
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginBottom: 4 }}>
                         <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--primary)' }}>
-                          上个周期 · {formatCycleTitle(lastCycle)}
+                          上周期 · {formatCycleTitle(lastCycle)}
                         </span>
                         <span
                           className={`pill ${
@@ -887,20 +902,20 @@ export function BudgetPage() {
                                 : 'pill-income'
                           }`}
                         >
-                          {!lastCycle.hasBudget ? '未设预算' : lastCycle.isOverBudget ? '已超支' : '有结余'}
+                          {!lastCycle.hasBudget ? '未设预算' : lastCycle.isOverBudget ? '超支' : '有结余'}
                         </span>
                         {lastCycle.isEstimated && (
-                          <span className="pill pill-estimated" title="该周期早于预算快照启用时间，按当前预算估算">
+                          <span className="pill pill-estimated" title="早于快照记录时间，按当前预算估算">
                             按当前预算估算
                           </span>
                         )}
                         {lastCycle.differentCycles && (
-                          <span className="pill pill-readonly">按双方各自周期合并</span>
+                          <span className="pill pill-readonly">各自周期合并</span>
                         )}
                       </div>
 
-                      <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                        周期 {lastCycle.cycleStart} ~ {lastCycle.cycleEnd}（纯复盘展示，不结转到本月）
+                      <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }} className="num">
+                        {lastCycle.cycleStart} ~ {lastCycle.cycleEnd}
                       </div>
                     </div>
                   </div>
@@ -909,7 +924,7 @@ export function BudgetPage() {
                     <>
                       <div style={{ marginTop: 12 }}>
                         <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 500 }}>
-                          {lastCycle.isOverBudget ? '上周期超支金额' : '上周期结余金额'}
+                          {lastCycle.isOverBudget ? '上周期超支' : '上周期结余'}
                         </div>
                         <div
                           className={`budget-amount-main num ${lastCycle.isOverBudget ? 'over' : ''}`}
@@ -944,7 +959,7 @@ export function BudgetPage() {
                           <div className="budget-stat-val num">{formatMoney(lastCycle.totalSpentCents)}</div>
                         </div>
                         <div>
-                          <div className="budget-stat-label">预算使用率</div>
+                          <div className="budget-stat-label">使用率</div>
                           <div
                             className="budget-stat-val num"
                             style={{ color: lastCycle.isOverBudget ? 'var(--danger)' : 'var(--text)' }}
@@ -970,7 +985,7 @@ export function BudgetPage() {
                   {lastCycle.hasBudget && (
                     <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
                       <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                        分类子预算结余明细
+                        分类子预算明细
                       </div>
                       <CycleCategoryBreakdown item={lastCycle} />
                     </div>
@@ -983,10 +998,8 @@ export function BudgetPage() {
                 <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <div className="section-header" style={{ marginBottom: 0 }}>
                     <div>
-                      <h2 className="section-title">更早历史周期</h2>
-                      <div className="section-subtitle">
-                        展示近 {history.cycles.length} 个已结束周期（未设预算周期不计入累计结余与达标数）
-                      </div>
+                      <h2 className="section-title">更早周期</h2>
+                      <div className="section-subtitle">未设预算周期不计入累计统计</div>
                     </div>
                   </div>
 
@@ -1019,7 +1032,7 @@ export function BudgetPage() {
                                   </span>
                                 )}
                               </div>
-                              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }} className="num">
                                 {formatCycleRangeShort(item)}
                                 {item.hasBudget ? ` · 已用 ${item.usagePercent}%` : ''}
                               </div>
@@ -1038,11 +1051,11 @@ export function BudgetPage() {
                                       }}
                                     >
                                       {item.isOverBudget
-                                        ? `超支 ${formatMoney(Math.abs(item.remainingCents))}`
-                                        : `结余 ${formatMoney(item.remainingCents)}`}
+                                        ? `超 ${formatMoney(Math.abs(item.remainingCents))}`
+                                        : `余 ${formatMoney(item.remainingCents)}`}
                                     </div>
                                     <div className="num" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                                      支 {formatMoney(item.totalSpentCents)} / {formatMoney(item.totalBudgetCents)}
+                                      {formatMoney(item.totalSpentCents)} / {formatMoney(item.totalBudgetCents)}
                                     </div>
                                   </>
                                 ) : (
@@ -1051,13 +1064,13 @@ export function BudgetPage() {
                                       未设预算
                                     </div>
                                     <div className="num" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                                      支出 {formatMoney(item.totalSpentCents)}
+                                      支 {formatMoney(item.totalSpentCents)}
                                     </div>
                                   </>
                                 )}
                               </div>
-                              <span style={{ color: 'var(--text-muted)', display: 'inline-flex' }}>
-                                {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                              <span style={{ color: 'var(--text-muted)', display: 'inline-flex' }} aria-hidden="true">
+                                {isExpanded ? <CaretUp size={15} weight="bold" /> : <CaretDown size={15} weight="bold" />}
                               </span>
                             </div>
                           </button>
@@ -1076,7 +1089,7 @@ export function BudgetPage() {
                               )}
                               {item.isEstimated && (
                                 <div style={{ fontSize: 12, color: 'var(--warning)' }}>
-                                  该周期早于预算快照记录时间，预算基数按当前配置估算
+                                  早于预算快照启用时间，按当前预算估算
                                 </div>
                               )}
                               <CycleCategoryBreakdown item={item} />

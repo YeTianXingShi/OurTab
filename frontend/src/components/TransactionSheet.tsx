@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, Check, Keyboard, Trash2, User as UserIcon, Users, X } from 'lucide-react'
+import { Camera, Check, Keyboard, Trash, User, Users, X } from '@phosphor-icons/react'
 import type { TxScope, TxType } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
@@ -8,7 +8,7 @@ import { evaluateAmountExpression, formatMoney, generateUUID, todayISO } from '.
 import { compressImage } from '../lib/imageCompress'
 import { CategoryIcon } from '../lib/icons'
 import { AmountKeypad, applyKeypadKey, centsToPlainYuan, hasPendingOperator } from './AmountKeypad'
-import { DatePickerSheet } from './CustomPickers'
+import { DatePickerSheet, useEscapeKey } from './CustomPickers'
 
 export function TransactionSheet() {
   const { user } = useAuth()
@@ -27,6 +27,7 @@ export function TransactionSheet() {
 
   const [txType, setTxType] = useState<TxType>('expense')
   const [amountExpr, setAmountExpr] = useState('')
+  const [amountError, setAmountError] = useState(false)
   const [categoryId, setCategoryId] = useState('')
   const [scope, setScope] = useState<TxScope>('personal')
   const [occurredOn, setOccurredOn] = useState(todayISO())
@@ -40,19 +41,27 @@ export function TransactionSheet() {
   const [submitting, setSubmitting] = useState(false)
   const [datePickerOpen, setDatePickerOpen] = useState(false)
   const [noteFocused, setNoteFocused] = useState(false)
+  const [amortizeInputFocused, setAmortizeInputFocused] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const noteInputRef = useRef<HTMLInputElement | null>(null)
+  const amortizeInputRef = useRef<HTMLInputElement | null>(null)
+
+  const textInputFocused = noteFocused || amortizeInputFocused
 
   const filteredCategories = useMemo(
     () => categories.filter((c) => c.type === txType && !c.isArchived),
     [categories, txType],
   )
 
+  useEscapeKey(sheetOpen, closeSheet)
+
   // Reset form when opening
   useEffect(() => {
     if (!sheetOpen) return
     setDatePickerOpen(false)
     setNoteFocused(false)
+    setAmortizeInputFocused(false)
+    setAmountError(false)
     if (editingTx) {
       const initAmortize = editingTx.type === 'expense' ? Math.max(1, editingTx.amortizeMonths || 1) : 1
       const isPreset = initAmortize === 1 || initAmortize === 3 || initAmortize === 6 || initAmortize === 12
@@ -83,7 +92,6 @@ export function TransactionSheet() {
     }
   }, [sheetOpen, editingTx, sheetDefaultDate])
 
-  // Ensure a valid category is selected whenever type changes
   useEffect(() => {
     if (!sheetOpen) return
     if (filteredCategories.length === 0) return
@@ -96,6 +104,7 @@ export function TransactionSheet() {
     if (txType !== 'expense') {
       setAmortizeMonths(1)
       setCustomAmortize(false)
+      setAmortizeInputFocused(false)
     }
   }, [txType])
 
@@ -106,6 +115,16 @@ export function TransactionSheet() {
       }
     }
   }, [previewUrl])
+
+  const handleAmountChange = useCallback((next: string) => {
+    setAmountError(false)
+    setAmountExpr(next)
+  }, [])
+
+  const triggerAmountShake = useCallback(() => {
+    setAmountError(false)
+    requestAnimationFrame(() => setAmountError(true))
+  }, [])
 
   const evaluatedCents = useMemo(() => {
     const cleaned = amountExpr.trim().replace(/[+\-*/×÷]+$/, '')
@@ -125,7 +144,8 @@ export function TransactionSheet() {
     if (submitting) return
     const cents = evaluateAmountExpression(amountExpr.trim().replace(/[+\-*/×÷]+$/, ''))
     if (!cents || cents <= 0) {
-      toast('请输入有效金额', 'error')
+      triggerAmountShake()
+      toast('请输入金额', 'error')
       return
     }
     if (!categoryId) {
@@ -137,7 +157,7 @@ export function TransactionSheet() {
       if (customAmortize) {
         const parsed = parseInt(amortizeInput, 10)
         if (!Number.isFinite(parsed) || parsed < 2 || parsed > 36) {
-          toast('自定义分摊期数需在 2 至 36 个月之间', 'error')
+          toast('分摊期数需在 2–36 期之间', 'error')
           return
         }
         finalAmortize = parsed
@@ -165,13 +185,12 @@ export function TransactionSheet() {
           imagePath,
           amortizeMonths: finalAmortize,
         })
-        toast('已更新账单')
+        toast('已更新')
         bumpDataVersion()
         closeSheet()
         return
       }
 
-      // Create new transaction (with offline queue fallback)
       if (!isOnline) {
         if (user) {
           await queueOfflineTx({
@@ -187,7 +206,7 @@ export function TransactionSheet() {
             imageBlob: selectedBlob || undefined,
             createdAt: new Date().toISOString(),
           })
-          toast('离线已暂存，恢复网络后自动同步')
+          toast('已离线暂存')
           closeSheet()
         }
         return
@@ -212,9 +231,9 @@ export function TransactionSheet() {
         toast(
           txType === 'expense'
             ? finalAmortize > 1
-              ? `已记支出并分摊 ${finalAmortize} 期`
-              : '已记一笔支出'
-            : '已记一笔收入',
+              ? `已记支出 · 分摊 ${finalAmortize} 期`
+              : '已记支出'
+            : '已记收入',
         )
         bumpDataVersion()
         closeSheet()
@@ -233,7 +252,7 @@ export function TransactionSheet() {
             imageBlob: selectedBlob || undefined,
             createdAt: new Date().toISOString(),
           })
-          toast('网络异常，已转入离线队列稍后自动同步')
+          toast('网络异常，已转入离线暂存')
           closeSheet()
         } else {
           throw err
@@ -247,6 +266,7 @@ export function TransactionSheet() {
   }, [
     submitting,
     amountExpr,
+    triggerAmountShake,
     categoryId,
     txType,
     customAmortize,
@@ -266,7 +286,7 @@ export function TransactionSheet() {
     closeSheet,
   ])
 
-  // Desktop physical keyboard support while sheet is open and note is not focused
+  // Desktop physical keyboard support while sheet is open and no input is focused
   useEffect(() => {
     if (!sheetOpen || datePickerOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
@@ -274,23 +294,21 @@ export function TransactionSheet() {
       const activeTag = document.activeElement?.tagName
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return
 
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        closeSheet()
-        return
-      }
       if (/^[0-9.+-]$/.test(e.key) || e.key === '*' || e.key === '/') {
         e.preventDefault()
+        setAmountError(false)
         setAmountExpr((prev) => applyKeypadKey(prev, e.key))
         return
       }
       if (e.key === 'Backspace') {
         e.preventDefault()
+        setAmountError(false)
         setAmountExpr((prev) => applyKeypadKey(prev, 'backspace'))
         return
       }
       if (e.key === 'Delete') {
         e.preventDefault()
+        setAmountError(false)
         setAmountExpr('')
         return
       }
@@ -310,7 +328,7 @@ export function TransactionSheet() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sheetOpen, datePickerOpen, amountExpr, closeSheet, submitTransaction])
+  }, [sheetOpen, datePickerOpen, amountExpr, submitTransaction])
 
   if (!sheetOpen) return null
 
@@ -341,15 +359,15 @@ export function TransactionSheet() {
     if (!editingTx) return
     const ok = await confirmDialog({
       title: '删除这笔账单？',
-      message: '删除后不可恢复，对应预算与统计会同步更新。',
-      confirmText: '确认删除',
+      message: '删除后不可恢复，预算与统计会同步更新。',
+      confirmText: '删除',
       danger: true,
     })
     if (!ok) return
     setSubmitting(true)
     try {
       await api.deleteTransaction(editingTx.id)
-      toast('已删除账单')
+      toast('已删除')
       bumpDataVersion()
       closeSheet()
     } catch (err) {
@@ -363,7 +381,9 @@ export function TransactionSheet() {
 
   const restoreKeypad = () => {
     noteInputRef.current?.blur()
+    amortizeInputRef.current?.blur()
     setNoteFocused(false)
+    setAmortizeInputFocused(false)
   }
 
   return (
@@ -376,67 +396,69 @@ export function TransactionSheet() {
           aria-modal="true"
           aria-label={editingTx ? '编辑账单' : '记一笔'}
         >
-          {/* Compact Top Bar: Expense/Income + Personal/Shared + Delete/Close */}
+          {/* Compact Top Bar */}
           <div className="tx-sheet-header">
-            <div className="segmented">
-              <button
-                type="button"
-                id="sheet-type-expense"
-                className={`segmented-btn ${txType === 'expense' ? 'active' : ''}`}
-                onClick={() => setTxType('expense')}
-              >
-                支出
-              </button>
-              <button
-                type="button"
-                id="sheet-type-income"
-                className={`segmented-btn ${txType === 'income' ? 'active' : ''}`}
-                onClick={() => setTxType('income')}
-              >
-                收入
-              </button>
+            <div className="tx-sheet-header-left">
+              <div className="segmented">
+                <button
+                  type="button"
+                  id="sheet-type-expense"
+                  className={`segmented-btn ${txType === 'expense' ? 'active' : ''}`}
+                  onClick={() => setTxType('expense')}
+                >
+                  支出
+                </button>
+                <button
+                  type="button"
+                  id="sheet-type-income"
+                  className={`segmented-btn ${txType === 'income' ? 'active' : ''}`}
+                  onClick={() => setTxType('income')}
+                >
+                  收入
+                </button>
+              </div>
+
+              <div className="segmented">
+                <button
+                  type="button"
+                  id="tx-scope-personal"
+                  className={`segmented-btn ${scope === 'personal' ? 'active' : ''}`}
+                  onClick={() => setScope('personal')}
+                >
+                  <User size={13} weight={scope === 'personal' ? 'fill' : 'regular'} aria-hidden="true" /> 个人
+                </button>
+                <button
+                  type="button"
+                  id="tx-scope-shared"
+                  className={`segmented-btn ${scope === 'shared' ? 'active' : ''}`}
+                  onClick={() => setScope('shared')}
+                >
+                  <Users size={13} weight={scope === 'shared' ? 'fill' : 'regular'} aria-hidden="true" /> 公共
+                </button>
+              </div>
             </div>
 
-            <div className="segmented">
-              <button
-                type="button"
-                id="tx-scope-personal"
-                className={`segmented-btn ${scope === 'personal' ? 'active' : ''}`}
-                onClick={() => setScope('personal')}
-              >
-                <UserIcon size={13} /> 个人
-              </button>
-              <button
-                type="button"
-                id="tx-scope-shared"
-                className={`segmented-btn ${scope === 'shared' ? 'active' : ''}`}
-                onClick={() => setScope('shared')}
-              >
-                <Users size={13} /> 公共
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
               {editingTx && (
                 <button
                   type="button"
                   id="tx-delete-btn"
-                  className="btn-ghost"
+                  className="icon-btn-touch"
                   disabled={submitting}
                   onClick={handleDelete}
                   aria-label="删除账单"
                   title="删除账单"
                 >
-                  <Trash2 size={18} style={{ color: 'var(--danger)' }} />
+                  <Trash size={18} style={{ color: 'var(--danger)' }} aria-hidden="true" />
                 </button>
               )}
-              <button type="button" className="btn-ghost" onClick={closeSheet} aria-label="关闭">
-                <X size={20} />
+              <button type="button" className="icon-btn-touch" onClick={closeSheet} aria-label="关闭">
+                <X size={19} weight="bold" aria-hidden="true" />
               </button>
             </div>
           </div>
 
-          {/* Scrollable Category Grid + Optional Photo Preview */}
+          {/* Scrollable Category Grid + Amortization + Optional Photo */}
           <div className="tx-sheet-scroll">
             <div className="cat-grid">
               {filteredCategories.map((cat) => (
@@ -445,9 +467,10 @@ export function TransactionSheet() {
                   type="button"
                   id={`cat-opt-${cat.id}`}
                   className={`cat-tile ${categoryId === cat.id ? 'selected' : ''}`}
+                  aria-pressed={categoryId === cat.id}
                   onClick={() => {
                     setCategoryId(cat.id)
-                    if (noteFocused) restoreKeypad()
+                    if (textInputFocused) restoreKeypad()
                   }}
                 >
                   <div
@@ -459,7 +482,7 @@ export function TransactionSheet() {
                       backgroundColor: `${cat.color}20`,
                     }}
                   >
-                    <CategoryIcon name={cat.icon} size={17} color={cat.color} />
+                    <CategoryIcon name={cat.icon} size={18} color={cat.color} />
                   </div>
                   <span className="cat-tile-label">{cat.name}</span>
                 </button>
@@ -470,14 +493,14 @@ export function TransactionSheet() {
               <div className="tx-amortize-bar">
                 <div className="tx-amortize-head">
                   <span className="tx-amortize-label">预算分摊</span>
-                  {resolvedAmortizeMonths > 1 && evaluatedCents && evaluatedCents > 0 ? (
+                  {resolvedAmortizeMonths > 1 && (
                     <span className="tx-amortize-preview num">
-                      {evaluatedCents % resolvedAmortizeMonths === 0
-                        ? `每期 ${formatMoney(evaluatedCents / resolvedAmortizeMonths)} × ${resolvedAmortizeMonths} 期`
-                        : `首期 ${formatMoney(Math.floor(evaluatedCents / resolvedAmortizeMonths) + (evaluatedCents % resolvedAmortizeMonths))}，余期 ${formatMoney(Math.floor(evaluatedCents / resolvedAmortizeMonths))}`}
+                      {evaluatedCents && evaluatedCents > 0
+                        ? evaluatedCents % resolvedAmortizeMonths === 0
+                          ? `每期 ${formatMoney(evaluatedCents / resolvedAmortizeMonths)} × ${resolvedAmortizeMonths} 期`
+                          : `首期 ${formatMoney(Math.floor(evaluatedCents / resolvedAmortizeMonths) + (evaluatedCents % resolvedAmortizeMonths))}，余期 ${formatMoney(Math.floor(evaluatedCents / resolvedAmortizeMonths))}`
+                        : '按月分摊预算，流水保留实付'}
                     </span>
-                  ) : (
-                    <span className="tx-amortize-preview">仅按月分摊预算，流水保留实付</span>
                   )}
                 </div>
                 <div className="tx-amortize-chips">
@@ -495,7 +518,7 @@ export function TransactionSheet() {
                       onClick={() => {
                         setCustomAmortize(false)
                         setAmortizeMonths(opt.value)
-                        if (noteFocused) restoreKeypad()
+                        if (textInputFocused) restoreKeypad()
                       }}
                     >
                       {opt.label}
@@ -517,6 +540,7 @@ export function TransactionSheet() {
                   {customAmortize && (
                     <label className="tx-amortize-custom-wrap">
                       <input
+                        ref={amortizeInputRef}
                         id="tx-amortize-custom-input"
                         className="input num tx-amortize-input"
                         type="number"
@@ -524,7 +548,15 @@ export function TransactionSheet() {
                         min={2}
                         max={36}
                         value={amortizeInput}
+                        onFocus={() => setAmortizeInputFocused(true)}
+                        onBlur={() => setAmortizeInputFocused(false)}
                         onChange={(e) => setAmortizeInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            restoreKeypad()
+                          }
+                        }}
                         aria-label="自定义分摊期数"
                       />
                       <span>期</span>
@@ -541,9 +573,9 @@ export function TransactionSheet() {
                   alt="消费照片预览"
                   style={{ width: 44, height: 44, borderRadius: 10, objectFit: 'cover', border: '1px solid var(--border)' }}
                 />
-                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', flex: 1 }}>已附小票 / 照片</span>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', flex: 1 }}>已附照片</span>
                 <button type="button" className="btn btn-sm btn-secondary" onClick={() => fileInputRef.current?.click()}>
-                  换一张
+                  更换
                 </button>
                 <button type="button" className="btn btn-sm btn-ghost" onClick={removePhoto}>
                   移除
@@ -552,7 +584,7 @@ export function TransactionSheet() {
             )}
           </div>
 
-          {/* Docked Utility Strip (Photo + Note + Amount Display) & Built-in Calculator Keypad */}
+          {/* Docked Utility Strip & Built-in Calculator Keypad */}
           <div className="tx-sheet-dock">
             <input
               ref={fileInputRef}
@@ -562,16 +594,16 @@ export function TransactionSheet() {
               onChange={handleFileChange}
             />
 
-            <div className="tx-utility-bar">
+            <div className={`tx-utility-bar ${amountError ? 'has-error' : ''}`}>
               <button
                 type="button"
                 id="tx-photo-btn"
                 className={`tx-photo-trigger ${previewUrl ? 'has-photo' : ''}`}
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="添加小票或照片"
-                title="添加小票 / 照片"
+                title="添加照片"
               >
-                <Camera size={17} />
+                <Camera size={18} weight={previewUrl ? 'fill' : 'regular'} aria-hidden="true" />
               </button>
 
               <input
@@ -580,7 +612,7 @@ export function TransactionSheet() {
                 className="tx-note-inline"
                 type="text"
                 maxLength={120}
-                placeholder="写点备注..."
+                placeholder="备注..."
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 onFocus={() => setNoteFocused(true)}
@@ -593,13 +625,12 @@ export function TransactionSheet() {
                 }}
               />
 
-              {/* Interactive Amount Readout (never triggers mobile native keyboard) */}
               <div
                 id="tx-amount-input"
                 role="button"
                 tabIndex={0}
                 aria-label="金额输入显示区"
-                className={`tx-amount-display ${txType === 'income' ? 'is-income' : ''} ${!noteFocused ? 'is-active' : ''}`}
+                className={`tx-amount-display ${txType === 'income' ? 'is-income' : ''} ${!textInputFocused ? 'is-active' : ''}`}
                 onClick={restoreKeypad}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') restoreKeypad()
@@ -610,7 +641,7 @@ export function TransactionSheet() {
                   <span className={amountExpr ? '' : 'tx-amount-placeholder'}>
                     {amountExpr || '0.00'}
                   </span>
-                  {!noteFocused && <span className="tx-amount-caret" aria-hidden="true" />}
+                  {!textInputFocused && <span className="tx-amount-caret" aria-hidden="true" />}
                 </div>
                 {pendingOp && evaluatedCents ? (
                   <div className="tx-amount-eval num">= {formatMoney(evaluatedCents)}</div>
@@ -618,7 +649,7 @@ export function TransactionSheet() {
               </div>
             </div>
 
-            {noteFocused ? (
+            {textInputFocused ? (
               <div className="tx-note-done-bar">
                 <button
                   type="button"
@@ -626,7 +657,7 @@ export function TransactionSheet() {
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={restoreKeypad}
                 >
-                  <Keyboard size={15} /> 返回数字键盘
+                  <Keyboard size={15} aria-hidden="true" /> 返回数字键盘
                 </button>
                 <button
                   type="button"
@@ -635,7 +666,7 @@ export function TransactionSheet() {
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => void submitTransaction()}
                 >
-                  <Check size={15} /> {submitting ? '保存中...' : submitLabel}
+                  <Check size={15} weight="bold" aria-hidden="true" /> {submitting ? '保存中...' : submitLabel}
                 </button>
               </div>
             ) : (
@@ -644,7 +675,7 @@ export function TransactionSheet() {
                 dateISO={occurredOn}
                 submitLabel={submitLabel}
                 submitting={submitting}
-                onChange={setAmountExpr}
+                onChange={handleAmountChange}
                 onOpenDatePicker={() => setDatePickerOpen(true)}
                 onSubmit={() => void submitTransaction()}
               />

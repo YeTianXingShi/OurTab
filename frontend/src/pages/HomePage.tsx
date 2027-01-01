@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Copy, HeartHandshake, ReceiptText, RefreshCw, Search, X } from 'lucide-react'
+import {
+  ArrowsClockwise,
+  Copy,
+  Handshake,
+  MagnifyingGlass,
+  Receipt,
+  WarningCircle,
+  X,
+} from '@phosphor-icons/react'
 import { api, isAbortError } from '../lib/api'
 import type { BudgetSummary, PendingRecurringItem, Transaction, TxScope, TxType } from '../types'
 import { useAuth } from '../context/AuthContext'
@@ -37,6 +45,15 @@ export function HomePage() {
   const [searchText, setSearchText] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const abortRef = useRef<AbortController | null>(null)
+
+  const hasActiveFilter = Boolean(filterScope || filterType || debouncedSearch)
+
+  const clearFilters = () => {
+    setFilterScope('')
+    setFilterType('')
+    setSearchText('')
+    setDebouncedSearch('')
+  }
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -77,7 +94,7 @@ export function HomePage() {
       setPendingRecurring(recRes.pending)
     } catch (err) {
       if (isAbortError(err)) return
-      setLoadError(err instanceof Error ? err.message : '加载账单失败，请检查网络后重试')
+      setLoadError(err instanceof Error ? err.message : '加载失败，请重试')
     } finally {
       if (!controller.signal.aborted) {
         setLoading(false)
@@ -112,13 +129,12 @@ export function HomePage() {
       setHasMore(Boolean(res.hasMore))
       setNextOffset(res.nextOffset ?? nextOffset + res.transactions.length)
     } catch (err) {
-      toast(err instanceof Error ? err.message : '加载更多账单失败', 'error')
+      toast(err instanceof Error ? err.message : '加载更多失败', 'error')
     } finally {
       setLoadingMore(false)
     }
   }
 
-  // Create and cleanly revoke object URLs for queued offline photos
   const [offlinePhotoUrls, setOfflinePhotoUrls] = useState<Map<string, string>>(() => new Map())
   useEffect(() => {
     const nextMap = new Map<string, string>()
@@ -135,7 +151,6 @@ export function HomePage() {
     }
   }, [pendingOffline])
 
-  // Merge pending offline transactions into current view optimistically
   const mergedTransactions = useMemo(() => {
     if (viewScope === 'partner' || pendingOffline.length === 0 || !user) return transactions
     const catMap = new Map(categories.map((c) => [c.id, c]))
@@ -162,7 +177,7 @@ export function HomePage() {
           categoryId: item.categoryId,
           categoryName: cat?.name || '未分类',
           categoryIcon: cat?.icon || 'tag',
-          categoryColor: cat?.color || '#7C5CDB',
+          categoryColor: cat?.color || '',
           scope: item.scope,
           occurredOn: item.occurredOn,
           note: item.note,
@@ -183,7 +198,6 @@ export function HomePage() {
     })
   }, [transactions, pendingOffline, offlinePhotoUrls, viewScope, user, categories, filterScope, filterType, debouncedSearch])
 
-  // Offline expense delta for current budget cycle (using period-1 amount for amortized items)
   const { offlineExpenseDelta, offlineAmortizedDelta } = useMemo(() => {
     if (!budget || viewScope === 'partner' || !user) {
       return { offlineExpenseDelta: 0, offlineAmortizedDelta: 0 }
@@ -208,7 +222,6 @@ export function HomePage() {
     return { offlineExpenseDelta: expenseDelta, offlineAmortizedDelta: amortizedDelta }
   }, [budget, pendingOffline, viewScope, user])
 
-  // Group by date
   const grouped = useMemo(() => {
     const map = new Map<string, { date: string; expense: number; income: number; items: Transaction[] }>()
     for (const tx of mergedTransactions) {
@@ -228,7 +241,7 @@ export function HomePage() {
     if (!inviteCode) return
     try {
       await navigator.clipboard.writeText(inviteCode)
-      toast('已复制配对邀请码，快发给另一半吧')
+      toast('已复制配对码')
     } catch {
       toast(`配对码：${inviteCode}`)
     }
@@ -250,16 +263,16 @@ export function HomePage() {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <HeartHandshake size={20} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+            <Handshake size={20} weight="duotone" style={{ color: 'var(--primary)', flexShrink: 0 }} aria-hidden="true" />
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14 }}>邀请另一半加入 OurTab</div>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>邀请伴侣加入</div>
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                配对邀请码：<strong className="num" style={{ letterSpacing: '0.06em' }}>{inviteCode}</strong>（另一半加入后自动失效）
+                配对码 <strong className="num" style={{ letterSpacing: '0.06em' }}>{inviteCode}</strong>（使用后失效）
               </div>
             </div>
           </div>
           <button id="copy-invite-btn" className="btn btn-sm btn-primary" onClick={copyInvite}>
-            <Copy size={14} /> 复制邀请码
+            <Copy size={14} weight="bold" aria-hidden="true" /> 复制配对码
           </button>
         </section>
       )}
@@ -280,10 +293,10 @@ export function HomePage() {
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-            <AlertCircle size={15} /> {loadError}
+            <WarningCircle size={16} weight="bold" aria-hidden="true" /> {loadError}
           </span>
           <button type="button" className="btn btn-sm btn-secondary" onClick={() => void loadData()}>
-            <RefreshCw size={13} /> 重试
+            <ArrowsClockwise size={13} weight="bold" aria-hidden="true" /> 重试
           </button>
         </div>
       )}
@@ -298,10 +311,10 @@ export function HomePage() {
 
       {viewScope === 'mine' && <PendingRecurringBanner items={pendingRecurring} />}
 
-      {/* Filters & Search */}
+      {/* Search & Distinct Dimension Filters */}
       <div className="filter-bar">
         <div className="search-box">
-          <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+          <MagnifyingGlass size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
           <input
             id="home-search-input"
             type="text"
@@ -314,67 +327,88 @@ export function HomePage() {
               type="button"
               className="btn-ghost"
               aria-label="清空搜索"
-              style={{ padding: 2, display: 'inline-flex', alignItems: 'center' }}
+              style={{ padding: 4, display: 'inline-flex', alignItems: 'center' }}
               onClick={() => {
                 setSearchText('')
                 setDebouncedSearch('')
               }}
             >
-              <X size={14} style={{ color: 'var(--text-muted)' }} />
+              <X size={14} weight="bold" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
             </button>
           )}
         </div>
 
-        <button
-          className={`filter-chip ${filterScope === '' ? 'active' : ''}`}
-          aria-pressed={filterScope === ''}
-          onClick={() => setFilterScope('')}
-        >
-          全部归属
-        </button>
-        <button
-          className={`filter-chip ${filterScope === 'personal' ? 'active' : ''}`}
-          aria-pressed={filterScope === 'personal'}
-          onClick={() => setFilterScope(filterScope === 'personal' ? '' : 'personal')}
-        >
-          个人
-        </button>
-        <button
-          className={`filter-chip ${filterScope === 'shared' ? 'active' : ''}`}
-          aria-pressed={filterScope === 'shared'}
-          onClick={() => setFilterScope(filterScope === 'shared' ? '' : 'shared')}
-        >
-          公共
-        </button>
-        <button
-          className={`filter-chip ${filterType === 'expense' ? 'active' : ''}`}
-          aria-pressed={filterType === 'expense'}
-          onClick={() => setFilterType(filterType === 'expense' ? '' : 'expense')}
-        >
-          仅支出
-        </button>
-        <button
-          className={`filter-chip ${filterType === 'income' ? 'active' : ''}`}
-          aria-pressed={filterType === 'income'}
-          onClick={() => setFilterType(filterType === 'income' ? '' : 'income')}
-        >
-          仅收入
-        </button>
+        <div className="filter-controls-row">
+          <div className="filter-group" role="group" aria-label="归属筛选">
+            {(
+              [
+                { value: '', label: '全部' },
+                { value: 'personal', label: '个人' },
+                { value: 'shared', label: '公共' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                className={`filter-chip ${filterScope === opt.value ? 'active' : ''}`}
+                aria-pressed={filterScope === opt.value}
+                onClick={() => setFilterScope(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="filter-group" role="group" aria-label="收支类型筛选">
+            {(
+              [
+                { value: '', label: '收支' },
+                { value: 'expense', label: '支出' },
+                { value: 'income', label: '收入' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                className={`filter-chip ${filterType === opt.value ? 'active' : ''}`}
+                aria-pressed={filterType === opt.value}
+                onClick={() => setFilterType(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {hasActiveFilter && (
+            <button type="button" className="filter-reset-btn" onClick={clearFilters}>
+              <X size={13} weight="bold" aria-hidden="true" /> 重置
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Grouped Transactions */}
       {loading && grouped.length === 0 ? (
-        <div className="card empty-state">正在加载账单...</div>
+        <div className="card empty-state">加载中...</div>
       ) : grouped.length === 0 ? (
         <div className="card empty-state">
-          <ReceiptText size={32} strokeWidth={1.6} />
-          <div style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>还没有符合条件的账单</div>
-          <div style={{ fontSize: 13 }}>点击下方「+」快速记下今天的第一笔吧</div>
-          {viewScope !== 'partner' && (
-            <button className="btn btn-primary btn-sm" style={{ marginTop: 8 }} onClick={() => openCreateSheet()}>
-              立即记一笔
+          <Receipt size={32} weight="duotone" aria-hidden="true" />
+          <div style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>
+            {hasActiveFilter
+              ? '没有匹配的账单'
+              : viewScope === 'partner'
+                ? `${partner?.displayName || '伴侣'}暂无账单记录`
+                : '还没有账单记录'}
+          </div>
+          {hasActiveFilter ? (
+            <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 6 }} onClick={clearFilters}>
+              清除筛选
             </button>
-          )}
+          ) : viewScope !== 'partner' ? (
+            <button type="button" className="btn btn-primary btn-sm" style={{ marginTop: 6 }} onClick={() => openCreateSheet()}>
+              记一笔
+            </button>
+          ) : null}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -404,7 +438,7 @@ export function HomePage() {
                 disabled={loadingMore}
                 onClick={() => void loadMore()}
               >
-                {loadingMore ? '加载中...' : '加载更多历史账单'}
+                {loadingMore ? '加载中...' : '加载更多'}
               </button>
             </div>
           )}

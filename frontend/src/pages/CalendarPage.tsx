@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react'
+import { ArrowsClockwise, CaretLeft, CaretRight, Plus, WarningCircle } from '@phosphor-icons/react'
 import { api, isAbortError } from '../lib/api'
 import type { CalendarDaySummary, Transaction } from '../types'
 import { useApp } from '../context/AppContext'
@@ -12,6 +12,7 @@ export function CalendarPage() {
   const { viewScope, dataVersion, openCreateSheet } = useApp()
   const [month, setMonth] = useState(currentMonthISO())
   const [days, setDays] = useState<CalendarDaySummary[]>([])
+  const [loadingMonth, setLoadingMonth] = useState(false)
   const [selectedDate, setSelectedDate] = useState(todayISO())
   const [dayTxs, setDayTxs] = useState<Transaction[]>([])
   const [loadingDay, setLoadingDay] = useState(false)
@@ -23,6 +24,7 @@ export function CalendarPage() {
     monthAbortRef.current?.abort()
     const controller = new AbortController()
     monthAbortRef.current = controller
+    setLoadingMonth(true)
     setLoadError('')
     try {
       const res = await api.getCalendar(viewScope, month, controller.signal)
@@ -31,7 +33,11 @@ export function CalendarPage() {
       }
     } catch (err) {
       if (isAbortError(err)) return
-      setLoadError(err instanceof Error ? err.message : '加载日历数据失败')
+      setLoadError(err instanceof Error ? err.message : '加载日历失败')
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoadingMonth(false)
+      }
     }
   }, [viewScope, month])
 
@@ -90,7 +96,6 @@ export function CalendarPage() {
   const calendarCells = useMemo(() => {
     const first = new Date(yearNum, monthNum - 1, 1)
     const lastDay = new Date(yearNum, monthNum, 0).getDate()
-    // Monday-first offset (0 = Mon .. 6 = Sun)
     const startOffset = (first.getDay() + 6) % 7
     const cells: (string | null)[] = []
     for (let i = 0; i < startOffset; i++) cells.push(null)
@@ -100,14 +105,21 @@ export function CalendarPage() {
     return cells
   }, [yearNum, monthNum])
 
+  const today = todayISO()
+  const curMonth = currentMonthISO()
+  const isNotToday = month !== curMonth || selectedDate !== today
+
   const shiftMonth = (delta: number) => {
     const dt = new Date(yearNum, monthNum - 1 + delta, 1)
     const nextYm = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
     setMonth(nextYm)
-    setSelectedDate(nextYm === currentMonthISO() ? todayISO() : `${nextYm}-01`)
+    setSelectedDate(nextYm === curMonth ? today : `${nextYm}-01`)
   }
 
-  const today = todayISO()
+  const jumpToToday = () => {
+    setMonth(curMonth)
+    setSelectedDate(today)
+  }
 
   return (
     <>
@@ -127,7 +139,7 @@ export function CalendarPage() {
           }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-            <AlertCircle size={15} /> {loadError}
+            <WarningCircle size={16} weight="bold" aria-hidden="true" /> {loadError}
           </span>
           <button
             type="button"
@@ -137,23 +149,28 @@ export function CalendarPage() {
               void loadSelectedDay()
             }}
           >
-            <RefreshCw size={13} /> 重试
+            <ArrowsClockwise size={13} weight="bold" aria-hidden="true" /> 重试
           </button>
         </div>
       )}
 
       <section className="card">
-        <div className="section-header" style={{ marginBottom: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="section-header" style={{ marginBottom: 14, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button className="btn btn-secondary btn-sm" onClick={() => shiftMonth(-1)} aria-label="上个月">
-              <ChevronLeft size={16} />
+              <CaretLeft size={16} weight="bold" aria-hidden="true" />
             </button>
             <h1 className="section-title num" style={{ fontSize: 17 }}>
               {yearNum}年{monthNum}月
             </h1>
             <button className="btn btn-secondary btn-sm" onClick={() => shiftMonth(1)} aria-label="下个月">
-              <ChevronRight size={16} />
+              <CaretRight size={16} weight="bold" aria-hidden="true" />
             </button>
+            {isNotToday && (
+              <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--primary)' }} onClick={jumpToToday}>
+                今天
+              </button>
+            )}
           </div>
           <div className="num" style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', gap: 12 }}>
             <span>支 {formatMoney(monthTotals.expense)}</span>
@@ -167,16 +184,23 @@ export function CalendarPage() {
           ))}
         </div>
 
-        <div className="calendar-grid">
+        <div className={`calendar-grid ${loadingMonth ? 'stats-loading-dim' : ''}`}>
           {calendarCells.map((dateStr, idx) => {
             if (!dateStr) return <div key={`empty-${idx}`} />
             const info = dayMap.get(dateStr)
             const isSelected = dateStr === selectedDate
             const isToday = dateStr === today
+            const ariaParts = [dateStr]
+            if (info?.expenseCents) ariaParts.push(`支出 ${formatMoney(info.expenseCents)}`)
+            if (info?.incomeCents) ariaParts.push(`收入 ${formatMoney(info.incomeCents)}`)
             return (
               <button
                 key={dateStr}
+                type="button"
                 className={`calendar-cell ${isSelected ? 'selected' : ''} ${isToday ? 'today' : ''}`}
+                aria-label={ariaParts.join('，')}
+                aria-pressed={isSelected}
+                aria-current={isToday ? 'date' : undefined}
                 onClick={() => setSelectedDate(dateStr)}
               >
                 <span className="calendar-day-num num">{Number(dateStr.slice(8))}</span>
@@ -201,7 +225,7 @@ export function CalendarPage() {
               className="btn btn-secondary btn-sm"
               onClick={() => openCreateSheet(selectedDate)}
             >
-              <Plus size={14} /> 补记这一天
+              <Plus size={14} weight="bold" aria-hidden="true" /> 补记
             </button>
           )}
         </div>
@@ -209,8 +233,8 @@ export function CalendarPage() {
         {loadingDay ? (
           <div className="card empty-state" style={{ padding: 24 }}>加载中...</div>
         ) : dayTxs.length === 0 ? (
-          <div className="card empty-state" style={{ padding: 28 }}>
-            <div>这一天没有记账记录</div>
+          <div className="card empty-state" style={{ padding: 26 }}>
+            <div>当日暂无记录</div>
           </div>
         ) : (
           <div className="tx-group-card">

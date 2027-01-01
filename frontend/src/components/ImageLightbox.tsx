@@ -1,14 +1,21 @@
-import { X } from 'lucide-react'
+import { X } from '@phosphor-icons/react'
 import { useApp } from '../context/AppContext'
+import { useEscapeKey } from './CustomPickers'
 
 export function ImageLightbox() {
   const { lightboxUrl, setLightboxUrl } = useApp()
+
+  useEscapeKey(Boolean(lightboxUrl), () => setLightboxUrl(null))
+
   if (!lightboxUrl) return null
 
   return (
     <div
       className="modal-backdrop"
-      style={{ alignItems: 'center', zIndex: 110, padding: 20 }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="照片大图预览"
+      style={{ alignItems: 'center', zIndex: 112, padding: 20 }}
       onClick={() => setLightboxUrl(null)}
     >
       <div style={{ position: 'relative', maxWidth: '92vw', maxHeight: '88dvh' }} onClick={(e) => e.stopPropagation()}>
@@ -19,8 +26,8 @@ export function ImageLightbox() {
             position: 'absolute',
             top: -14,
             right: -14,
-            width: 36,
-            height: 36,
+            width: 40,
+            height: 40,
             borderRadius: '50%',
             background: 'var(--surface)',
             color: 'var(--text)',
@@ -31,7 +38,7 @@ export function ImageLightbox() {
             boxShadow: 'var(--shadow-md)',
           }}
         >
-          <X size={18} />
+          <X size={18} weight="bold" aria-hidden="true" />
         </button>
         <img
           src={lightboxUrl}

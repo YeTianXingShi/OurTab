@@ -1,27 +1,28 @@
 import React from 'react'
 import {
-  AlertTriangle,
-  CalendarDays,
-  PieChart,
+  ArrowsClockwise,
+  CalendarDots,
+  ChartPieSlice,
+  GearSix,
   Plus,
-  ReceiptText,
-  RefreshCw,
-  Settings,
-  Trash2,
+  Receipt,
+  Trash,
   Wallet,
-  WifiOff,
-} from 'lucide-react'
+  Warning,
+  WifiSlash,
+  type IconProps,
+} from '@phosphor-icons/react'
 import { useAuth } from '../context/AuthContext'
 import { useApp } from '../context/AppContext'
 import { formatMoney } from '../lib/format'
 import type { NavTab, ViewScope } from '../types'
 
-const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
-  { id: 'home', label: '账单', icon: ReceiptText },
-  { id: 'calendar', label: '日历', icon: CalendarDays },
-  { id: 'stats', label: '统计', icon: PieChart },
+const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<IconProps> }[] = [
+  { id: 'home', label: '账单', icon: Receipt },
+  { id: 'calendar', label: '日历', icon: CalendarDots },
+  { id: 'stats', label: '统计', icon: ChartPieSlice },
   { id: 'budget', label: '预算', icon: Wallet },
-  { id: 'settings', label: '设置', icon: Settings },
+  { id: 'settings', label: '设置', icon: GearSix },
 ]
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -48,14 +49,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const hasUpdate = Boolean(updateStatus?.updateAvailable)
 
-  const scopes: { id: ViewScope; label: string; disabled?: boolean }[] = [
-    { id: 'mine', label: `${user?.avatar || '🍑'} 我的` },
+  const scopes: { id: ViewScope; emoji?: string; label: string; disabled?: boolean }[] = [
+    { id: 'mine', emoji: user?.avatar || '🍑', label: '我的' },
     {
       id: 'partner',
-      label: partner ? `${partner.avatar} ${partner.displayName}` : '等待伴侣',
+      emoji: partner?.avatar,
+      label: partner ? partner.displayName : '待加入',
       disabled: !partner,
     },
-    { id: 'both', label: '双方汇总' },
+    { id: 'both', label: '双方' },
   ]
 
   const showScopeBar = tab !== 'settings'
@@ -68,7 +70,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <img src="/favicon.svg" alt="OurTab" />
           <div>
             <div className="sidebar-brand-title">OurTab</div>
-            <div className="sidebar-brand-sub">情侣双人记账</div>
+            <div className="sidebar-brand-sub">情侣记账</div>
           </div>
         </div>
 
@@ -77,21 +79,23 @@ export function Layout({ children }: { children: React.ReactNode }) {
           className="sidebar-add-btn"
           onClick={() => openCreateSheet()}
         >
-          <Plus size={18} strokeWidth={2.5} />
+          <Plus size={18} weight="bold" aria-hidden="true" />
           记一笔
         </button>
 
         <nav className="sidebar-nav">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon
+            const active = tab === item.id
             return (
               <button
                 key={item.id}
                 id={`sidebar-nav-${item.id}`}
-                className={`sidebar-nav-item ${tab === item.id ? 'active' : ''}`}
+                className={`sidebar-nav-item ${active ? 'active' : ''}`}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setTab(item.id)}
               >
-                <Icon size={18} />
+                <Icon size={19} weight={active ? 'fill' : 'regular'} aria-hidden="true" />
                 <span style={{ flex: 1, textAlign: 'left' }}>{item.label}</span>
                 {item.id === 'settings' && hasUpdate && (
                   <span className="nav-dot" title="发现新版本" aria-label="发现新版本" />
@@ -102,13 +106,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="sidebar-footer">
-          <span style={{ fontSize: 22 }}>{user?.avatar || '🍑'}</span>
+          <span style={{ fontSize: 22 }} aria-hidden="true">{user?.avatar || '🍑'}</span>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {user?.displayName}
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              {partner ? `与 ${partner.displayName} 记账中` : '等待另一半加入'}
+              {partner ? `与 ${partner.displayName} 记账中` : '等待伴侣加入'}
             </div>
           </div>
         </div>
@@ -118,13 +122,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="app-main">
         <header className="top-header">
           <div className="top-header-inner">
-            <div className="brand-mini" onClick={() => setTab('home')} style={{ cursor: 'pointer' }}>
-              <img src="/favicon.svg" alt="OurTab" />
-              <span>OurTab</span>
-            </div>
-
             {showScopeBar ? (
-              <div className="segmented" role="tablist" aria-label="账本视角切换">
+              <div className="segmented segmented-scope" role="tablist" aria-label="账本视角切换">
                 {scopes.map((s) => (
                   <button
                     key={s.id}
@@ -136,25 +135,27 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     style={s.disabled ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
                     onClick={() => !s.disabled && setViewScope(s.id)}
                   >
-                    {s.label}
+                    {s.emoji && <span aria-hidden="true">{s.emoji}</span>}
+                    <span className="segmented-label-ellipsis">{s.label}</span>
                   </button>
                 ))}
               </div>
             ) : (
-              <div style={{ fontWeight: 700, fontSize: 16 }}>设置与偏好</div>
+              <div className="top-header-title">设置</div>
             )}
 
             <button
               id="header-settings-btn"
               className="avatar-trigger"
-              title={hasUpdate ? '设置（有新版本可用）' : '设置与个人资料'}
+              aria-label={hasUpdate ? '设置（有新版本可用）' : '设置与个人资料'}
+              title={hasUpdate ? '设置（有新版本可用）' : '设置'}
               onClick={() => setTab('settings')}
               style={{
                 position: 'relative',
                 ...(tab === 'settings' ? { borderColor: 'var(--primary)' } : {}),
               }}
             >
-              {user?.avatar || '🍑'}
+              <span aria-hidden="true">{user?.avatar || '🍑'}</span>
               {hasUpdate && (
                 <span
                   className="nav-dot"
@@ -178,18 +179,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   {!isOnline ? (
-                    <WifiOff size={16} />
+                    <WifiSlash size={16} weight="bold" aria-hidden="true" />
                   ) : failedOffline.length > 0 ? (
-                    <AlertTriangle size={16} />
+                    <Warning size={16} weight="bold" aria-hidden="true" />
                   ) : (
-                    <RefreshCw size={16} />
+                    <ArrowsClockwise size={16} weight="bold" aria-hidden="true" />
                   )}
                   <span>
                     {!isOnline
-                      ? `当前离线，可继续记账（待同步 ${userOffline.length} 笔）`
+                      ? `离线模式 · 待同步 ${userOffline.length} 笔`
                       : failedOffline.length > 0
-                        ? `有 ${failedOffline.length} 笔离线账单同步失败（共 ${userOffline.length} 笔待同步）`
-                        : `有 ${userOffline.length} 笔离线账单待同步`}
+                        ? `${failedOffline.length} 笔同步失败（待同步 ${userOffline.length} 笔）`
+                        : `待同步 ${userOffline.length} 笔`}
                   </span>
                 </div>
                 {isOnline && userOffline.length > 0 && (
@@ -222,11 +223,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       }}
                     >
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontWeight: 600 }}>
+                        <div style={{ fontWeight: 600 }} className="num">
                           {catNameById.get(item.categoryId) || '账单'} · {formatMoney(item.amountCents)} ({item.occurredOn})
                         </div>
                         <div style={{ color: 'var(--danger)', fontSize: 12 }}>
-                          失败原因：{item.lastError || '服务端拒绝保存'}
+                          {item.lastError || '服务端拒绝保存'}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>
@@ -236,7 +237,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           disabled={syncingOffline || !isOnline}
                           onClick={() => void retryOfflineItem(item.clientId)}
                         >
-                          <RefreshCw size={12} /> 重试
+                          <ArrowsClockwise size={13} aria-hidden="true" /> 重试
                         </button>
                         <button
                           type="button"
@@ -244,7 +245,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           disabled={syncingOffline}
                           onClick={() => void discardOfflineItem(item.clientId)}
                         >
-                          <Trash2 size={12} style={{ color: 'var(--danger)' }} /> 放弃
+                          <Trash size={13} style={{ color: 'var(--danger)' }} aria-hidden="true" /> 放弃
                         </button>
                       </div>
                     </div>
@@ -260,7 +261,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '9px 14px',
+                padding: '8px 12px',
                 borderRadius: 12,
                 background: 'var(--bg-elevated)',
                 fontSize: 13,
@@ -268,14 +269,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
               }}
             >
               <span>
-                正在查看 <strong>{partner.avatar} {partner.displayName}</strong> 的账本（只读）
+                正在查看 <strong>{partner.avatar} {partner.displayName}</strong>（只读）
               </span>
               <button
                 className="btn-ghost btn-sm"
                 style={{ fontWeight: 600, color: 'var(--primary)' }}
                 onClick={() => setViewScope('mine')}
               >
-                回到我的
+                切回我的
               </button>
             </div>
           )}
@@ -289,18 +290,20 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <button
           id="mobile-nav-home"
           className={`bottom-nav-item ${tab === 'home' ? 'active' : ''}`}
+          aria-current={tab === 'home' ? 'page' : undefined}
           onClick={() => setTab('home')}
         >
-          <ReceiptText size={20} />
+          <Receipt size={21} weight={tab === 'home' ? 'fill' : 'regular'} aria-hidden="true" />
           <span>账单</span>
         </button>
 
         <button
           id="mobile-nav-calendar"
           className={`bottom-nav-item ${tab === 'calendar' ? 'active' : ''}`}
+          aria-current={tab === 'calendar' ? 'page' : undefined}
           onClick={() => setTab('calendar')}
         >
-          <CalendarDays size={20} />
+          <CalendarDots size={21} weight={tab === 'calendar' ? 'fill' : 'regular'} aria-hidden="true" />
           <span>日历</span>
         </button>
 
@@ -311,7 +314,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             aria-label="记一笔"
             onClick={() => openCreateSheet()}
           >
-            <Plus size={20} strokeWidth={2.75} />
+            <Plus size={19} weight="bold" aria-hidden="true" />
             <span>记一笔</span>
           </button>
         </div>
@@ -319,18 +322,20 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <button
           id="mobile-nav-stats"
           className={`bottom-nav-item ${tab === 'stats' ? 'active' : ''}`}
+          aria-current={tab === 'stats' ? 'page' : undefined}
           onClick={() => setTab('stats')}
         >
-          <PieChart size={20} />
+          <ChartPieSlice size={21} weight={tab === 'stats' ? 'fill' : 'regular'} aria-hidden="true" />
           <span>统计</span>
         </button>
 
         <button
           id="mobile-nav-budget"
           className={`bottom-nav-item ${tab === 'budget' ? 'active' : ''}`}
+          aria-current={tab === 'budget' ? 'page' : undefined}
           onClick={() => setTab('budget')}
         >
-          <Wallet size={20} />
+          <Wallet size={21} weight={tab === 'budget' ? 'fill' : 'regular'} aria-hidden="true" />
           <span>预算</span>
         </button>
       </nav>

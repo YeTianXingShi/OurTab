@@ -1,53 +1,54 @@
 import React from 'react'
 import {
-  Utensils,
-  ShoppingBasket,
-  Home,
-  TrainFront,
+  ForkKnife,
+  Basket,
+  House,
+  Train,
   ShoppingBag,
   Heart,
   Stethoscope,
-  Plane,
+  AirplaneTilt,
   Gift,
   BookOpen,
   Tag,
   Briefcase,
-  TrendingUp,
-  Sparkles,
+  TrendUp,
+  Sparkle,
   Coffee,
-  Gamepad2,
+  GameController,
   PawPrint,
-  Smartphone,
-  Shirt,
-  Dumbbell,
-  Music,
+  DeviceMobile,
+  TShirt,
+  Barbell,
+  MusicNotes,
   Car,
   Baby,
   Receipt,
-} from 'lucide-react'
+  type IconProps,
+} from '@phosphor-icons/react'
 
-const ICON_MAP: Record<string, React.ComponentType<{ size?: number; strokeWidth?: number }>> = {
-  utensils: Utensils,
-  'shopping-basket': ShoppingBasket,
-  home: Home,
-  'train-front': TrainFront,
+const ICON_MAP: Record<string, React.ComponentType<IconProps>> = {
+  utensils: ForkKnife,
+  'shopping-basket': Basket,
+  home: House,
+  'train-front': Train,
   'shopping-bag': ShoppingBag,
   heart: Heart,
   stethoscope: Stethoscope,
-  plane: Plane,
+  plane: AirplaneTilt,
   gift: Gift,
   'book-open': BookOpen,
   tag: Tag,
   briefcase: Briefcase,
-  'trending-up': TrendingUp,
-  sparkles: Sparkles,
+  'trending-up': TrendUp,
+  sparkles: Sparkle,
   coffee: Coffee,
-  gamepad: Gamepad2,
+  gamepad: GameController,
   paw: PawPrint,
-  smartphone: Smartphone,
-  shirt: Shirt,
-  dumbbell: Dumbbell,
-  music: Music,
+  smartphone: DeviceMobile,
+  shirt: TShirt,
+  dumbbell: Barbell,
+  music: MusicNotes,
   car: Car,
   baby: Baby,
   receipt: Receipt,
@@ -59,15 +60,20 @@ export function CategoryIcon({
   name,
   size = 18,
   color,
+  weight = 'duotone',
 }: {
   name?: string
   size?: number
   color?: string
+  weight?: IconProps['weight']
 }) {
   const Icon = (name && ICON_MAP[name]) || Tag
   return (
-    <span style={{ color: color || 'currentColor', display: 'inline-flex', alignItems: 'center' }}>
-      <Icon size={size} strokeWidth={2} />
+    <span
+      aria-hidden="true"
+      style={{ color: color || 'currentColor', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}
+    >
+      <Icon size={size} weight={weight} />
     </span>
   )
 }

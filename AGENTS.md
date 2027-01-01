@@ -26,6 +26,10 @@
 - **主题与 PWA**：
   - 主色系为紫色系（浅色鸢尾紫 / 深色星夜紫），默认按中国成都（UTC+8）天文日出日落时间自动切换日夜模式。
   - `manifest.webmanifest` 必须显式返回 `application/manifest+json; charset=utf-8`，以兼容三星浏览器等严格 PWA 校验。
+- **UI 与交互设计规范（强制 `ui-ux-pro-max`）**：
+  - **后续所有 UI、样式、组件布局、图表与交互改动必须先查阅 `.agents/skills/ui-ux-pro-max/SKILL.md`**（按需执行 `python3 .agents/skills/ui-ux-pro-max/scripts/search.py` 获取设计/UX/无障碍/React 指南），并严格遵循持久化设计系统 `design-system/ourtab/MASTER.md`（若存在对应 `design-system/ourtab/pages/<page>.md` 则以页面覆盖为准）。
+  - **图标与字体**：全站统一使用 `@phosphor-icons/react`（导航/开关区分 `regular` 与 `fill`，16+3 分类使用 `duotone`），禁止用 Emoji 作为结构图标；英数金额使用本地打包的 `DM Sans` 搭配系统中文栈与 `tabular-nums`。
+  - **提示文案强克制原则**：默认不写自明副标题、填充鼓励语和重复规则说明；仅在资金口径、子预算总额约束、分摊开启态、历史估算标记、只读权限、离线/失败状态与不可逆确认等必要处保留 1 句简明提示，次要说明默认折叠按需展开。
 - **更新与远程日志**：
   - 网页端更新通过 GitHub Releases（`v*.*.*`）进行单容器二进制热更新（SHA-256 校验 + 启动失败自动回滚），不挂载 `docker.sock`。
   - 远程日志与诊断接口（`/api/ops/logs`、`/api/ops/diagnostics`）仅由环境变量 `LOG_API_TOKEN` 控制，前端不提供任何日志面板或 Token 配置界面。
