@@ -1,5 +1,6 @@
 .git
 .github
+.agents
 data
 frontend/node_modules
 internal/web/dist/*
