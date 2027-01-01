@@ -7,6 +7,7 @@ import { formatRecurringFrequencyLabel } from '../lib/recurring'
 import { CategoryIcon } from '../lib/icons'
 import { useApp } from '../context/AppContext'
 import { DatePickerSheet, formatShortDateLabel } from './CustomPickers'
+import { NumericFieldTrigger, NumericKeypadSheet } from './NumericKeypad'
 
 interface Props {
   items: PendingRecurringItem[]
@@ -29,6 +30,7 @@ export function PendingRecurringBanner({ items }: Props) {
   const [noteInput, setNoteInput] = useState('')
   const [amortizeInput, setAmortizeInput] = useState('1')
   const [datePickerOpen, setDatePickerOpen] = useState(false)
+  const [keypadTarget, setKeypadTarget] = useState<'amount' | 'amortize' | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   if (items.length === 0) return null
@@ -46,6 +48,7 @@ export function PendingRecurringBanner({ items }: Props) {
     setDateInput(today)
     setNoteInput(item.rule.note || item.rule.title)
     setAmortizeInput(String(item.rule.type === 'expense' ? Math.max(1, item.rule.amortizeMonths || 1) : 1))
+    setKeypadTarget(null)
   }
 
   const handleConfirm = async (item: PendingRecurringItem, useEdited = false) => {
@@ -196,16 +199,14 @@ export function PendingRecurringBanner({ items }: Props) {
               {isEditing ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
-                    <input
-                      className="input num"
+                    <NumericFieldTrigger
                       style={{ background: 'var(--surface)' }}
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
+                      prefix="¥"
                       placeholder="金额（元）"
-                      aria-label="入账金额"
+                      ariaLabel="入账金额"
                       value={amountInput}
-                      onChange={(e) => setAmountInput(e.target.value)}
+                      active={keypadTarget === 'amount'}
+                      onClick={() => setKeypadTarget('amount')}
                     />
                     <button
                       type="button"
@@ -223,16 +224,13 @@ export function PendingRecurringBanner({ items }: Props) {
                     {canAmortizePending(item) && (
                       <div className="pending-amortize-field">
                         <span style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>分摊</span>
-                        <input
-                          className="input num"
-                          style={{ background: 'var(--surface)', padding: '6px 8px', textAlign: 'center' }}
-                          type="number"
-                          inputMode="numeric"
-                          min={1}
-                          max={36}
+                        <NumericFieldTrigger
+                          style={{ background: 'var(--surface)', padding: '6px 8px', minHeight: 34, flex: 1 }}
+                          align="center"
                           value={amortizeInput}
-                          onChange={(e) => setAmortizeInput(e.target.value)}
-                          aria-label="分摊期数（1为不分摊）"
+                          ariaLabel="分摊期数（1为不分摊）"
+                          active={keypadTarget === 'amortize'}
+                          onClick={() => setKeypadTarget('amortize')}
                         />
                         <span style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>期</span>
                       </div>
@@ -248,7 +246,14 @@ export function PendingRecurringBanner({ items }: Props) {
                     />
                   </div>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                    <button className="btn btn-sm btn-ghost" disabled={isBusy} onClick={() => setEditingKey(null)}>
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setKeypadTarget(null)
+                        setEditingKey(null)
+                      }}
+                    >
                       取消
                     </button>
                     <button
@@ -307,6 +312,27 @@ export function PendingRecurringBanner({ items }: Props) {
         }
         onChange={setDateInput}
         onClose={() => setDatePickerOpen(false)}
+      />
+
+      <NumericKeypadSheet
+        open={keypadTarget !== null && Boolean(editingItem)}
+        title={keypadTarget === 'amortize' ? '分摊期数' : '入账金额'}
+        subtitle={keypadTarget === 'amortize' ? '1 表示不分摊，支持 1–36 期' : editingItem?.rule.title}
+        mode={keypadTarget === 'amortize' ? 'integer' : 'decimal'}
+        value={keypadTarget === 'amortize' ? amortizeInput : amountInput}
+        prefix={keypadTarget === 'amount' ? '¥' : undefined}
+        suffix={keypadTarget === 'amortize' ? '期' : undefined}
+        min={keypadTarget === 'amortize' ? 1 : 0.01}
+        max={keypadTarget === 'amortize' ? 36 : 100000000}
+        maxIntegerDigits={keypadTarget === 'amortize' ? 2 : 8}
+        onConfirm={(next) => {
+          if (keypadTarget === 'amortize') {
+            setAmortizeInput(next)
+          } else {
+            setAmountInput(next)
+          }
+        }}
+        onClose={() => setKeypadTarget(null)}
       />
     </section>
   )

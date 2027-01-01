@@ -21,6 +21,7 @@ import { useApp } from '../context/AppContext'
 import { formatMoney } from '../lib/format'
 import { CategoryIcon } from '../lib/icons'
 import { CategoryPicker, DayOfMonthPicker } from '../components/CustomPickers'
+import { NumericFieldTrigger, NumericKeypadSheet } from '../components/NumericKeypad'
 
 interface DraftCatBudget {
   categoryId: string
@@ -142,6 +143,7 @@ export function BudgetPage() {
   const [totalYuan, setTotalYuan] = useState('')
   const [cycleStartDay, setCycleStartDay] = useState(1)
   const [catDrafts, setCatDrafts] = useState<DraftCatBudget[]>([])
+  const [keypadTarget, setKeypadTarget] = useState<{ kind: 'total' } | { kind: 'category'; index: number } | null>(null)
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [historyError, setHistoryError] = useState('')
@@ -651,22 +653,15 @@ export function BudgetPage() {
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
                 <div className="field">
-                  <label className="field-label" htmlFor="budget-total-input">
-                    月度总预算（元）
-                  </label>
-                  <input
+                  <span className="field-label">月度总预算（元）</span>
+                  <NumericFieldTrigger
                     id="budget-total-input"
-                    className="input num"
-                    type="number"
-                    inputMode="decimal"
-                    min="0"
-                    step="0.01"
+                    prefix="¥"
                     placeholder="例如 5000"
+                    ariaLabel="月度总预算（元）"
                     value={totalYuan}
-                    onChange={(e) => {
-                      dirtyRef.current = true
-                      setTotalYuan(e.target.value)
-                    }}
+                    active={keypadTarget?.kind === 'total'}
+                    onClick={() => setKeypadTarget({ kind: 'total' })}
                   />
                 </div>
 
@@ -783,21 +778,13 @@ export function BudgetPage() {
                               )
                             }}
                           />
-                          <input
-                            className="input num"
-                            type="number"
-                            inputMode="decimal"
-                            min="0"
-                            step="0.01"
+                          <NumericFieldTrigger
+                            prefix="¥"
                             placeholder="金额"
-                            aria-label="分类子预算金额"
+                            ariaLabel="分类子预算金额"
                             value={draft.yuan}
-                            onChange={(e) => {
-                              dirtyRef.current = true
-                              setCatDrafts((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, yuan: e.target.value } : item)),
-                              )
-                            }}
+                            active={keypadTarget?.kind === 'category' && keypadTarget.index === idx}
+                            onClick={() => setKeypadTarget({ kind: 'category', index: idx })}
                           />
                           <button
                             type="button"
@@ -1109,6 +1096,56 @@ export function BudgetPage() {
           )}
         </>
       )}
+      <NumericKeypadSheet
+        open={keypadTarget !== null}
+        title={
+          keypadTarget?.kind === 'category'
+            ? (() => {
+                const draft = catDrafts[keypadTarget.index]
+                const cat = draft ? expenseCategories.find((c) => c.id === draft.categoryId) : undefined
+                return cat ? `「${cat.name}」子预算` : '分类子预算'
+              })()
+            : '月度总预算'
+        }
+        subtitle={
+          keypadTarget?.kind === 'category'
+            ? totalBudgetCents > 0
+              ? (() => {
+                  const otherCents = catDrafts.reduce(
+                    (sum, item, i) => (i === keypadTarget.index ? sum : sum + parseYuanToCents(item.yuan)),
+                    0,
+                  )
+                  const avail = totalBudgetCents - otherCents
+                  return avail >= 0
+                    ? `剩余可分配 ${formatMoney(avail)}`
+                    : `其他项已超出总预算 ${formatMoney(Math.abs(avail))}`
+                })()
+              : undefined
+            : '留空或填 0 可暂不设预算'
+        }
+        mode="decimal"
+        prefix="¥"
+        placeholder={keypadTarget?.kind === 'total' ? '5000' : '0.00'}
+        value={
+          keypadTarget?.kind === 'category'
+            ? catDrafts[keypadTarget.index]?.yuan || ''
+            : totalYuan
+        }
+        min={0}
+        max={100000000}
+        allowEmpty
+        onConfirm={(next) => {
+          dirtyRef.current = true
+          const cleaned = next === '0' ? '' : next
+          if (keypadTarget?.kind === 'category') {
+            const idx = keypadTarget.index
+            setCatDrafts((prev) => prev.map((item, i) => (i === idx ? { ...item, yuan: cleaned } : item)))
+          } else {
+            setTotalYuan(cleaned)
+          }
+        }}
+        onClose={() => setKeypadTarget(null)}
+      />
     </>
   )
 }

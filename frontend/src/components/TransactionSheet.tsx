@@ -8,6 +8,7 @@ import { evaluateAmountExpression, formatMoney, generateUUID, todayISO } from '.
 import { compressImage } from '../lib/imageCompress'
 import { CategoryIcon } from '../lib/icons'
 import { AmountKeypad, applyKeypadKey, centsToPlainYuan, hasPendingOperator } from './AmountKeypad'
+import { applyNumericKey, NumericKeypadGrid } from './NumericKeypad'
 import { DatePickerSheet, useEscapeKey } from './CustomPickers'
 
 export function TransactionSheet() {
@@ -36,18 +37,17 @@ export function TransactionSheet() {
   const [amortizeMonths, setAmortizeMonths] = useState(1)
   const [customAmortize, setCustomAmortize] = useState(false)
   const [amortizeInput, setAmortizeInput] = useState('3')
+  const [amortizeEditing, setAmortizeEditing] = useState(false)
+  const [amortizeReplacing, setAmortizeReplacing] = useState(false)
+  const [amortizeError, setAmortizeError] = useState(false)
   const [existingImagePath, setExistingImagePath] = useState('')
   const [selectedBlob, setSelectedBlob] = useState<Blob | null>(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [datePickerOpen, setDatePickerOpen] = useState(false)
   const [noteFocused, setNoteFocused] = useState(false)
-  const [amortizeInputFocused, setAmortizeInputFocused] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const noteInputRef = useRef<HTMLInputElement | null>(null)
-  const amortizeInputRef = useRef<HTMLInputElement | null>(null)
-
-  const textInputFocused = noteFocused || amortizeInputFocused
 
   const filteredCategories = useMemo(
     () => categories.filter((c) => c.type === txType && !c.isArchived),
@@ -61,7 +61,9 @@ export function TransactionSheet() {
     if (!sheetOpen) return
     setDatePickerOpen(false)
     setNoteFocused(false)
-    setAmortizeInputFocused(false)
+    setAmortizeEditing(false)
+    setAmortizeReplacing(false)
+    setAmortizeError(false)
     setAmountError(false)
     if (editingTx) {
       const initAmortize = editingTx.type === 'expense' ? Math.max(1, editingTx.amortizeMonths || 1) : 1
@@ -105,7 +107,9 @@ export function TransactionSheet() {
     if (txType !== 'expense') {
       setAmortizeMonths(1)
       setCustomAmortize(false)
-      setAmortizeInputFocused(false)
+      setAmortizeEditing(false)
+      setAmortizeReplacing(false)
+      setAmortizeError(false)
     }
   }, [txType])
 
@@ -148,12 +152,42 @@ export function TransactionSheet() {
   )
 
   const showAmortize = txType === 'expense' && canAmortizeCategory(categoryId)
+  const isAmortizeKeypadActive = showAmortize && customAmortize && amortizeEditing && !noteFocused
 
   useEffect(() => {
     if (!showAmortize) {
-      setAmortizeInputFocused(false)
+      setAmortizeEditing(false)
+      setAmortizeReplacing(false)
+      setAmortizeError(false)
     }
   }, [showAmortize])
+
+  const handleAmortizeKey = useCallback(
+    (key: string) => {
+      setAmortizeError(false)
+      const res = applyNumericKey(amortizeInput, key, amortizeReplacing, {
+        mode: 'integer',
+        maxIntegerDigits: 2,
+      })
+      setAmortizeInput(res.value)
+      setAmortizeReplacing(res.replacing)
+    },
+    [amortizeInput, amortizeReplacing],
+  )
+
+  const confirmAmortizeEdit = useCallback(() => {
+    const parsed = parseInt(amortizeInput, 10)
+    if (!Number.isFinite(parsed) || parsed < 2 || parsed > 36) {
+      setAmortizeError(false)
+      requestAnimationFrame(() => setAmortizeError(true))
+      toast('分摊期数需在 2–36 期之间', 'error')
+      return
+    }
+    setAmortizeInput(String(parsed))
+    setAmortizeEditing(false)
+    setAmortizeReplacing(false)
+    setAmortizeError(false)
+  }, [amortizeInput, toast])
 
   const resolvedAmortizeMonths = useMemo(() => {
     if (!showAmortize) return 1
@@ -318,6 +352,29 @@ export function TransactionSheet() {
       const activeTag = document.activeElement?.tagName
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return
 
+      if (isAmortizeKeypadActive) {
+        if (/^[0-9]$/.test(e.key)) {
+          e.preventDefault()
+          handleAmortizeKey(e.key)
+          return
+        }
+        if (e.key === 'Backspace') {
+          e.preventDefault()
+          handleAmortizeKey('backspace')
+          return
+        }
+        if (e.key === 'Delete') {
+          e.preventDefault()
+          handleAmortizeKey('clear')
+          return
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          confirmAmortizeEdit()
+        }
+        return
+      }
+
       if (/^[0-9.+-]$/.test(e.key) || e.key === '*' || e.key === '/') {
         e.preventDefault()
         setAmountError(false)
@@ -352,7 +409,7 @@ export function TransactionSheet() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sheetOpen, datePickerOpen, amountExpr, submitTransaction])
+  }, [sheetOpen, datePickerOpen, isAmortizeKeypadActive, handleAmortizeKey, confirmAmortizeEdit, amountExpr, submitTransaction])
 
   if (!sheetOpen) return null
 
@@ -405,9 +462,22 @@ export function TransactionSheet() {
 
   const restoreKeypad = () => {
     noteInputRef.current?.blur()
-    amortizeInputRef.current?.blur()
     setNoteFocused(false)
-    setAmortizeInputFocused(false)
+    setAmortizeEditing(false)
+    setAmortizeReplacing(false)
+    setAmortizeError(false)
+  }
+
+  const startAmortizeEdit = (nextVal?: string) => {
+    noteInputRef.current?.blur()
+    setNoteFocused(false)
+    const target = nextVal !== undefined ? nextVal : amortizeInput
+    if (nextVal !== undefined) {
+      setAmortizeInput(nextVal)
+    }
+    setAmortizeEditing(true)
+    setAmortizeReplacing(target.trim().length > 0)
+    setAmortizeError(false)
   }
 
   return (
@@ -497,9 +567,8 @@ export function TransactionSheet() {
                     if (!canAmortizeCategory(cat.id)) {
                       setAmortizeMonths(1)
                       setCustomAmortize(false)
-                      setAmortizeInputFocused(false)
                     }
-                    if (textInputFocused) restoreKeypad()
+                    if (noteFocused || amortizeEditing) restoreKeypad()
                   }}
                 >
                   <div
@@ -547,7 +616,7 @@ export function TransactionSheet() {
                       onClick={() => {
                         setCustomAmortize(false)
                         setAmortizeMonths(opt.value)
-                        if (textInputFocused) restoreKeypad()
+                        if (noteFocused || amortizeEditing) restoreKeypad()
                       }}
                     >
                       {opt.label}
@@ -559,37 +628,31 @@ export function TransactionSheet() {
                     className={`rec-chip ${customAmortize ? 'active' : ''}`}
                     onClick={() => {
                       setCustomAmortize(true)
-                      if (amortizeMonths > 1) {
-                        setAmortizeInput(String(amortizeMonths))
-                      }
+                      const nextVal = !customAmortize && amortizeMonths > 1 ? String(amortizeMonths) : amortizeInput || '3'
+                      startAmortizeEdit(nextVal)
                     }}
                   >
                     自定义
                   </button>
                   {customAmortize && (
-                    <label className="tx-amortize-custom-wrap">
-                      <input
-                        ref={amortizeInputRef}
+                    <span className="tx-amortize-custom-wrap">
+                      <button
+                        type="button"
                         id="tx-amortize-custom-input"
-                        className="input num tx-amortize-input"
-                        type="number"
-                        inputMode="numeric"
-                        min={2}
-                        max={36}
-                        value={amortizeInput}
-                        onFocus={() => setAmortizeInputFocused(true)}
-                        onBlur={() => setAmortizeInputFocused(false)}
-                        onChange={(e) => setAmortizeInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            restoreKeypad()
-                          }
-                        }}
+                        className={`input num num-field-trigger align-center tx-amortize-input ${isAmortizeKeypadActive ? 'is-active' : ''} ${amortizeError ? 'has-error' : ''}`}
                         aria-label="自定义分摊期数"
-                      />
+                        aria-pressed={isAmortizeKeypadActive}
+                        onClick={() => startAmortizeEdit()}
+                      >
+                        <span className={`tx-amortize-input-val ${isAmortizeKeypadActive && amortizeReplacing ? 'is-replacing' : ''}`}>
+                          {amortizeInput || '0'}
+                        </span>
+                        {isAmortizeKeypadActive && !amortizeReplacing && (
+                          <span className="tx-amount-caret" aria-hidden="true" />
+                        )}
+                      </button>
                       <span>期</span>
-                    </label>
+                    </span>
                   )}
                 </div>
               </div>
@@ -644,7 +707,12 @@ export function TransactionSheet() {
                 placeholder="备注..."
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                onFocus={() => setNoteFocused(true)}
+                onFocus={() => {
+                  setNoteFocused(true)
+                  setAmortizeEditing(false)
+                  setAmortizeReplacing(false)
+                  setAmortizeError(false)
+                }}
                 onBlur={() => setNoteFocused(false)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -659,7 +727,7 @@ export function TransactionSheet() {
                 role="button"
                 tabIndex={0}
                 aria-label="金额输入显示区"
-                className={`tx-amount-display ${txType === 'income' ? 'is-income' : ''} ${!textInputFocused ? 'is-active' : ''}`}
+                className={`tx-amount-display ${txType === 'income' ? 'is-income' : ''} ${!noteFocused && !isAmortizeKeypadActive ? 'is-active' : ''}`}
                 onClick={restoreKeypad}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') restoreKeypad()
@@ -670,7 +738,7 @@ export function TransactionSheet() {
                   <span className={amountExpr ? '' : 'tx-amount-placeholder'}>
                     {amountExpr || '0.00'}
                   </span>
-                  {!textInputFocused && <span className="tx-amount-caret" aria-hidden="true" />}
+                  {!noteFocused && !isAmortizeKeypadActive && <span className="tx-amount-caret" aria-hidden="true" />}
                 </div>
                 {pendingOp && evaluatedCents ? (
                   <div className="tx-amount-eval num">= {formatMoney(evaluatedCents)}</div>
@@ -678,7 +746,7 @@ export function TransactionSheet() {
               </div>
             </div>
 
-            {textInputFocused ? (
+            {noteFocused ? (
               <div className="tx-note-done-bar">
                 <button
                   type="button"
@@ -698,6 +766,14 @@ export function TransactionSheet() {
                   <Check size={15} weight="bold" aria-hidden="true" /> {submitting ? '保存中...' : submitLabel}
                 </button>
               </div>
+            ) : isAmortizeKeypadActive ? (
+              <NumericKeypadGrid
+                mode="integer"
+                confirmLabel="完成"
+                ariaLabel="分摊期数数字键盘"
+                onKey={handleAmortizeKey}
+                onConfirm={confirmAmortizeEdit}
+              />
             ) : (
               <AmountKeypad
                 value={amountExpr}

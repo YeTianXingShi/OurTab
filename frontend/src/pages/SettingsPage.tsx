@@ -42,6 +42,7 @@ import {
 } from '../lib/recurring'
 import { AVATAR_OPTIONS, CategoryIcon } from '../lib/icons'
 import { CategoryPicker, DatePickerSheet, useEscapeKey } from '../components/CustomPickers'
+import { NumericFieldTrigger, NumericKeypadSheet } from '../components/NumericKeypad'
 import { SystemUpdateCard } from '../components/SystemUpdateCard'
 
 export function SettingsPage() {
@@ -87,6 +88,7 @@ export function SettingsPage() {
   const [recNote, setRecNote] = useState('')
   const [startDatePickerOpen, setStartDatePickerOpen] = useState(false)
   const [endDatePickerOpen, setEndDatePickerOpen] = useState(false)
+  const [recKeypad, setRecKeypad] = useState<'amount' | 'interval' | 'advance' | 'amortize' | null>(null)
 
   const expenseCategories = useMemo(
     () => categories.filter((c) => c.type === 'expense' && !c.isArchived),
@@ -823,19 +825,15 @@ export function SettingsPage() {
                       />
                     </div>
                     <div className="field">
-                      <label className="field-label" htmlFor="rec-amount-input">
-                        默认金额（元）
-                      </label>
-                      <input
+                      <span className="field-label">默认金额（元）</span>
+                      <NumericFieldTrigger
                         id="rec-amount-input"
-                        className="input num"
-                        type="number"
-                        inputMode="decimal"
-                        step="0.01"
+                        prefix="¥"
                         placeholder="0.00"
+                        ariaLabel="默认金额（元）"
                         value={recYuan}
-                        onChange={(e) => setRecYuan(e.target.value)}
-                        required
+                        active={recKeypad === 'amount'}
+                        onClick={() => setRecKeypad('amount')}
                       />
                     </div>
                   </div>
@@ -897,16 +895,14 @@ export function SettingsPage() {
                     {activePresetId === 'custom' && (
                       <div className="rec-inline-stepper">
                         <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>每</span>
-                        <input
-                          className="input num rec-interval-input"
-                          style={{ background: 'var(--surface)' }}
-                          type="number"
-                          inputMode="numeric"
-                          min={1}
-                          max={currentUnitMeta.maxInterval}
+                        <NumericFieldTrigger
+                          className="rec-interval-input"
+                          style={{ background: 'var(--surface)', minHeight: 36 }}
+                          align="center"
                           value={recInterval}
-                          onChange={(e) => setRecInterval(e.target.value)}
-                          aria-label="重复间隔数字"
+                          ariaLabel="重复间隔数字"
+                          active={recKeypad === 'interval'}
+                          onClick={() => setRecKeypad('interval')}
                         />
                         <div className="segmented" role="radiogroup" aria-label="重复周期单位">
                           {FREQUENCY_UNITS.map((u) => (
@@ -1033,22 +1029,19 @@ export function SettingsPage() {
                           ))}
                         </div>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <input
-                            className="input num"
+                          <NumericFieldTrigger
                             style={{
-                              width: 58,
-                              textAlign: 'center',
+                              width: 60,
+                              minHeight: 36,
                               padding: '5px 6px',
                               fontSize: 13,
                               background: 'var(--surface)',
                             }}
-                            type="number"
-                            inputMode="numeric"
-                            min={0}
-                            max={30}
+                            align="center"
                             value={recAdvanceDays}
-                            onChange={(e) => setRecAdvanceDays(e.target.value)}
-                            aria-label="提前提醒天数"
+                            ariaLabel="提前提醒天数"
+                            active={recKeypad === 'advance'}
+                            onClick={() => setRecKeypad('advance')}
                           />
                           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>天</span>
                         </div>
@@ -1084,23 +1077,20 @@ export function SettingsPage() {
                             ))}
                           </div>
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                            <input
+                            <NumericFieldTrigger
                               id="rec-amortize-input"
-                              className="input num"
                               style={{
-                                width: 58,
-                                textAlign: 'center',
+                                width: 60,
+                                minHeight: 36,
                                 padding: '5px 6px',
                                 fontSize: 13,
                                 background: 'var(--surface)',
                               }}
-                              type="number"
-                              inputMode="numeric"
-                              min={1}
-                              max={36}
+                              align="center"
                               value={recAmortizeMonths}
-                              onChange={(e) => setRecAmortizeMonths(e.target.value)}
-                              aria-label="默认分摊期数"
+                              ariaLabel="默认分摊期数"
+                              active={recKeypad === 'amortize'}
+                              onClick={() => setRecKeypad('amortize')}
                             />
                             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>期</span>
                           </div>
@@ -1190,6 +1180,66 @@ export function SettingsPage() {
             setRecEndDate(iso)
           }}
           onClose={() => setEndDatePickerOpen(false)}
+        />
+
+        <NumericKeypadSheet
+          open={recKeypad !== null && recFormOpen}
+          title={
+            recKeypad === 'amount'
+              ? '默认金额'
+              : recKeypad === 'interval'
+                ? '重复间隔'
+                : recKeypad === 'advance'
+                  ? '提前提醒天数'
+                  : '默认分摊期数'
+          }
+          subtitle={
+            recKeypad === 'interval'
+              ? `支持 1–${currentUnitMeta.maxInterval} ${currentUnitMeta.label}`
+              : recKeypad === 'advance'
+                ? '0 表示到期当天提醒，最多提前 30 天'
+                : recKeypad === 'amortize'
+                  ? '1 表示不分摊，支持 1–36 期'
+                  : undefined
+          }
+          mode={recKeypad === 'amount' ? 'decimal' : 'integer'}
+          prefix={recKeypad === 'amount' ? '¥' : undefined}
+          suffix={
+            recKeypad === 'interval'
+              ? currentUnitMeta.label
+              : recKeypad === 'advance'
+                ? '天'
+                : recKeypad === 'amortize'
+                  ? '期'
+                  : undefined
+          }
+          value={
+            recKeypad === 'amount'
+              ? recYuan
+              : recKeypad === 'interval'
+                ? recInterval
+                : recKeypad === 'advance'
+                  ? recAdvanceDays
+                  : recAmortizeMonths
+          }
+          min={recKeypad === 'amount' ? 0.01 : recKeypad === 'advance' ? 0 : 1}
+          max={
+            recKeypad === 'amount'
+              ? 100000000
+              : recKeypad === 'interval'
+                ? currentUnitMeta.maxInterval
+                : recKeypad === 'advance'
+                  ? 30
+                  : 36
+          }
+          maxIntegerDigits={recKeypad === 'amount' ? 8 : recKeypad === 'interval' ? 3 : 2}
+          onConfirm={(next) => {
+            if (recKeypad === 'amount') setRecYuan(next)
+            else if (recKeypad === 'interval') setRecInterval(next)
+            else if (recKeypad === 'advance') setRecAdvanceDays(next)
+            else if (recKeypad === 'amortize') setRecAmortizeMonths(next)
+          }}
+          onClose={() => setRecKeypad(null)}
         />
       </section>
 
