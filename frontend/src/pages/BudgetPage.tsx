@@ -128,7 +128,7 @@ function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
 
 export function BudgetPage() {
   const { user, refreshMe } = useAuth()
-  const { viewScope, categories, dataVersion, bumpDataVersion, toast, openEditSheet } = useApp()
+  const { viewScope, categories, dataVersion, bumpDataVersion, syncBudgetedCategories, toast, openEditSheet } = useApp()
 
   const [subTab, setSubTab] = useState<BudgetSubTab>('current')
   const [historyMonths, setHistoryMonths] = useState<6 | 12>(6)
@@ -169,6 +169,9 @@ export function BudgetPage() {
       const res = await api.getBudgetSummary(viewScope, undefined, controller.signal)
       if (controller.signal.aborted) return
       setSummary(res)
+      if (viewScope === 'mine') {
+        syncBudgetedCategories(res.categoryBudgets)
+      }
       if (viewScope === 'mine' && !dirtyRef.current) {
         setTotalYuan(res.totalBudgetCents > 0 ? centsToInput(res.totalBudgetCents) : '')
         setCycleStartDay(res.cycleStartDay || 1)
@@ -183,7 +186,7 @@ export function BudgetPage() {
       if (isAbortError(err)) return
       setLoadError(err instanceof Error ? err.message : '加载预算数据失败')
     }
-  }, [viewScope])
+  }, [viewScope, syncBudgetedCategories])
 
   const loadHistory = useCallback(async () => {
     historyAbortRef.current?.abort()
@@ -312,6 +315,7 @@ export function BudgetPage() {
       })
       dirtyRef.current = false
       setSummary(updated)
+      syncBudgetedCategories(updated.categoryBudgets)
       await refreshMe()
       bumpDataVersion()
       toast('预算已保存')

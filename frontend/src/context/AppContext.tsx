@@ -7,7 +7,7 @@ import {
   removeOfflineTransaction,
   updateOfflineTransaction,
 } from '../lib/offlineQueue'
-import type { Category, NavTab, Transaction, UpdateStatus, ViewScope } from '../types'
+import type { Category, CategoryBudgetItem, NavTab, Transaction, UpdateStatus, ViewScope } from '../types'
 import { installGlobalErrorHandlers, reportClientError } from '../lib/errorReporter'
 import {
   clearDeferredInstallPrompt,
@@ -35,6 +35,9 @@ interface AppContextValue {
   setViewScope: (v: ViewScope) => void
   categories: Category[]
   refreshCategories: () => Promise<void>
+  budgetedCategoryIds: Set<string>
+  syncBudgetedCategories: (categoryBudgets: CategoryBudgetItem[]) => void
+  refreshBudgetedCategories: () => Promise<void>
   theme: ThemeMode
   resolvedTheme: 'light' | 'dark'
   sunInfo: ChengduSunInfo
@@ -77,6 +80,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [])
   const [viewScope, setViewScope] = useState<ViewScope>('mine')
   const [categories, setCategories] = useState<Category[]>([])
+  const [budgetedCategoryIds, setBudgetedCategoryIds] = useState<Set<string>>(() => new Set())
   const [theme, setThemeState] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('ourtab_theme')
     if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved
@@ -216,6 +220,68 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshCategories()
   }, [refreshCategories])
 
+  const applyBudgetedCategoryIds = useCallback((userId: string, rawIds: string[]) => {
+    const uniqueIds = Array.from(new Set(rawIds.filter(Boolean)))
+    setBudgetedCategoryIds((prev) => {
+      if (prev.size === uniqueIds.length && uniqueIds.every((id) => prev.has(id))) {
+        return prev
+      }
+      return new Set(uniqueIds)
+    })
+    try {
+      localStorage.setItem(`ourtab_budgeted_cats_${userId}`, JSON.stringify(uniqueIds))
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [])
+
+  const currentUserId = user?.id
+
+  const syncBudgetedCategories = useCallback(
+    (categoryBudgets: CategoryBudgetItem[]) => {
+      if (!currentUserId) return
+      const ids = categoryBudgets.filter((cb) => cb.budgetCents > 0).map((cb) => cb.categoryId)
+      applyBudgetedCategoryIds(currentUserId, ids)
+    },
+    [currentUserId, applyBudgetedCategoryIds],
+  )
+
+  const refreshBudgetedCategories = useCallback(async () => {
+    if (!currentUserId) {
+      setBudgetedCategoryIds((prev) => (prev.size === 0 ? prev : new Set()))
+      return
+    }
+    try {
+      const res = await api.getBudgetSummary('mine')
+      const ids = res.categoryBudgets.filter((cb) => cb.budgetCents > 0).map((cb) => cb.categoryId)
+      applyBudgetedCategoryIds(currentUserId, ids)
+    } catch {
+      // fallback to per-user cache already hydrated on login
+    }
+  }, [currentUserId, applyBudgetedCategoryIds])
+
+  useEffect(() => {
+    if (!currentUserId) {
+      setBudgetedCategoryIds((prev) => (prev.size === 0 ? prev : new Set()))
+      return
+    }
+    const cached = localStorage.getItem(`ourtab_budgeted_cats_${currentUserId}`)
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached)
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          setBudgetedCategoryIds(new Set(valid))
+        }
+      } catch {
+        // ignore corrupt cache
+      }
+    } else {
+      setBudgetedCategoryIds(new Set())
+    }
+    void refreshBudgetedCategories()
+  }, [currentUserId, refreshBudgetedCategories])
+
   const reloadOfflineQueue = useCallback(async () => {
     try {
       const list = await listOfflineTransactions()
@@ -339,6 +405,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastForegroundRefreshRef.current = now
         if (navigator.onLine) {
           bumpDataVersion()
+          void refreshBudgetedCategories()
           void syncOfflineQueue(false)
         }
       }
@@ -347,7 +414,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [user, updateSunIfChanged, bumpDataVersion, syncOfflineQueue])
+  }, [user, updateSunIfChanged, bumpDataVersion, refreshBudgetedCategories, syncOfflineQueue])
 
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -452,6 +519,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setViewScope,
       categories,
       refreshCategories,
+      budgetedCategoryIds,
+      syncBudgetedCategories,
+      refreshBudgetedCategories,
       theme,
       resolvedTheme,
       sunInfo,
@@ -488,6 +558,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       viewScope,
       categories,
       refreshCategories,
+      budgetedCategoryIds,
+      syncBudgetedCategories,
+      refreshBudgetedCategories,
       theme,
       resolvedTheme,
       sunInfo,

@@ -27,6 +27,7 @@ export function HomePage() {
     categories,
     pendingOffline,
     dataVersion,
+    syncBudgetedCategories,
     toast,
     openCreateSheet,
   } = useApp()
@@ -88,6 +89,9 @@ export function HomePage() {
       ])
       if (controller.signal.aborted) return
       setBudget(budgetRes)
+      if (viewScope === 'mine') {
+        syncBudgetedCategories(budgetRes.categoryBudgets)
+      }
       setTransactions(txRes.transactions)
       setHasMore(Boolean(txRes.hasMore))
       setNextOffset(txRes.nextOffset ?? txRes.transactions.length)
@@ -100,7 +104,7 @@ export function HomePage() {
         setLoading(false)
       }
     }
-  }, [viewScope, filterScope, filterType, debouncedSearch])
+  }, [viewScope, filterScope, filterType, debouncedSearch, syncBudgetedCategories])
 
   useEffect(() => {
     void loadData()

@@ -46,7 +46,17 @@ import { SystemUpdateCard } from '../components/SystemUpdateCard'
 
 export function SettingsPage() {
   const { user, partner, inviteCode, setInviteCode, refreshMe, logout } = useAuth()
-  const { categories, theme, resolvedTheme, sunInfo, setTheme, bumpDataVersion, toast, confirmDialog } = useApp()
+  const {
+    categories,
+    budgetedCategoryIds,
+    theme,
+    resolvedTheme,
+    sunInfo,
+    setTheme,
+    bumpDataVersion,
+    toast,
+    confirmDialog,
+  } = useApp()
 
   // Profile form
   const [displayName, setDisplayName] = useState(user?.displayName || '')
@@ -102,12 +112,28 @@ export function SettingsPage() {
     return Math.min(30, n)
   }, [recAdvanceDays])
 
+  const canAmortizeRecCategory = useCallback(
+    (catId: string) => {
+      if (!catId) return false
+      if (budgetedCategoryIds.has(catId)) return true
+      return Boolean(
+        editingRule &&
+          editingRule.type === 'expense' &&
+          (editingRule.amortizeMonths || 1) > 1 &&
+          editingRule.categoryId === catId,
+      )
+    },
+    [budgetedCategoryIds, editingRule],
+  )
+
+  const showRecAmortize = recType === 'expense' && canAmortizeRecCategory(recCatId)
+
   const parsedRecAmortize = useMemo(() => {
-    if (recType !== 'expense') return 1
+    if (!showRecAmortize) return 1
     const n = parseInt(recAmortizeMonths, 10)
     if (!Number.isFinite(n) || n < 1) return 1
     return Math.min(36, n)
-  }, [recType, recAmortizeMonths])
+  }, [showRecAmortize, recAmortizeMonths])
 
   const activePresetId = useMemo(() => {
     if (recCustomCycle) return 'custom'
@@ -255,7 +281,7 @@ export function SettingsPage() {
       return
     }
     let amortizeNum = 1
-    if (recType === 'expense') {
+    if (showRecAmortize) {
       const parsed = parseInt(recAmortizeMonths, 10)
       if (!Number.isFinite(parsed) || parsed < 1 || parsed > 36) {
         toast('默认分摊期数需在 1-36 个月之间', 'error')
@@ -821,7 +847,12 @@ export function SettingsPage() {
                       value={recCatId}
                       categories={recAvailableCats}
                       title={recType === 'expense' ? '选择支出分类' : '选择收入来源'}
-                      onChange={setRecCatId}
+                      onChange={(nextId) => {
+                        setRecCatId(nextId)
+                        if (!canAmortizeRecCategory(nextId)) {
+                          setRecAmortizeMonths('1')
+                        }
+                      }}
                     />
                   </div>
 
@@ -1024,7 +1055,7 @@ export function SettingsPage() {
                       </div>
                     </div>
 
-                    {recType === 'expense' && (
+                    {showRecAmortize && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
                         <div className="rec-block-label" style={{ marginBottom: 0 }}>
                           <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>

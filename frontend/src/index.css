@@ -2454,7 +2454,6 @@ a:focus-visible {
 }
 
 .tx-amortize-bar {
-  margin-top: 10px;
   padding: 10px 12px;
   border-radius: 14px;
   background: var(--bg);

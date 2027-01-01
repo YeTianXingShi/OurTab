@@ -22,7 +22,7 @@ function itemKey(item: PendingRecurringItem): string {
 }
 
 export function PendingRecurringBanner({ items }: Props) {
-  const { toast, bumpDataVersion, confirmDialog } = useApp()
+  const { budgetedCategoryIds, toast, bumpDataVersion, confirmDialog } = useApp()
   const [editingKey, setEditingKey] = useState<string | null>(null)
   const [amountInput, setAmountInput] = useState('')
   const [dateInput, setDateInput] = useState('')
@@ -35,6 +35,10 @@ export function PendingRecurringBanner({ items }: Props) {
 
   const today = todayISO()
   const editingItem = items.find((it) => itemKey(it) === editingKey) || null
+
+  const canAmortizePending = (item: PendingRecurringItem) =>
+    item.rule.type === 'expense' &&
+    (budgetedCategoryIds.has(item.rule.categoryId) || (item.rule.amortizeMonths || 1) > 1)
 
   const startConfirm = (item: PendingRecurringItem) => {
     setEditingKey(itemKey(item))
@@ -51,7 +55,7 @@ export function PendingRecurringBanner({ items }: Props) {
       return
     }
     let amortizeMonths = item.rule.type === 'expense' ? Math.max(1, item.rule.amortizeMonths || 1) : 1
-    if (useEdited && item.rule.type === 'expense') {
+    if (useEdited && canAmortizePending(item)) {
       const parsedMonths = parseInt(amortizeInput, 10)
       if (!Number.isFinite(parsedMonths) || parsedMonths < 1 || parsedMonths > 36) {
         toast('分摊期数需在 1–36 期之间', 'error')
@@ -216,7 +220,7 @@ export function PendingRecurringBanner({ items }: Props) {
                         </span>
                       </span>
                     </button>
-                    {item.rule.type === 'expense' && (
+                    {canAmortizePending(item) && (
                       <div className="pending-amortize-field">
                         <span style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>分摊</span>
                         <input

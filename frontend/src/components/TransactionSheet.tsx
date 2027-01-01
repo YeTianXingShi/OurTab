@@ -18,6 +18,7 @@ export function TransactionSheet() {
     editingTx,
     closeSheet,
     categories,
+    budgetedCategoryIds,
     bumpDataVersion,
     toast,
     isOnline,
@@ -132,13 +133,35 @@ export function TransactionSheet() {
   }, [amountExpr])
   const pendingOp = hasPendingOperator(amountExpr)
 
+  const canAmortizeCategory = useCallback(
+    (catId: string) => {
+      if (!catId) return false
+      if (budgetedCategoryIds.has(catId)) return true
+      return Boolean(
+        editingTx &&
+          editingTx.type === 'expense' &&
+          (editingTx.amortizeMonths || 1) > 1 &&
+          editingTx.categoryId === catId,
+      )
+    },
+    [budgetedCategoryIds, editingTx],
+  )
+
+  const showAmortize = txType === 'expense' && canAmortizeCategory(categoryId)
+
+  useEffect(() => {
+    if (!showAmortize) {
+      setAmortizeInputFocused(false)
+    }
+  }, [showAmortize])
+
   const resolvedAmortizeMonths = useMemo(() => {
-    if (txType !== 'expense') return 1
+    if (!showAmortize) return 1
     if (!customAmortize) return amortizeMonths
     const parsed = parseInt(amortizeInput, 10)
     if (!Number.isFinite(parsed)) return 0
     return parsed
-  }, [txType, customAmortize, amortizeMonths, amortizeInput])
+  }, [showAmortize, customAmortize, amortizeMonths, amortizeInput])
 
   const submitTransaction = useCallback(async () => {
     if (submitting) return
@@ -153,7 +176,7 @@ export function TransactionSheet() {
       return
     }
     let finalAmortize = 1
-    if (txType === 'expense') {
+    if (showAmortize) {
       if (customAmortize) {
         const parsed = parseInt(amortizeInput, 10)
         if (!Number.isFinite(parsed) || parsed < 2 || parsed > 36) {
@@ -269,6 +292,7 @@ export function TransactionSheet() {
     triggerAmountShake,
     categoryId,
     txType,
+    showAmortize,
     customAmortize,
     amortizeInput,
     amortizeMonths,
@@ -470,6 +494,11 @@ export function TransactionSheet() {
                   aria-pressed={categoryId === cat.id}
                   onClick={() => {
                     setCategoryId(cat.id)
+                    if (!canAmortizeCategory(cat.id)) {
+                      setAmortizeMonths(1)
+                      setCustomAmortize(false)
+                      setAmortizeInputFocused(false)
+                    }
                     if (textInputFocused) restoreKeypad()
                   }}
                 >
@@ -489,7 +518,7 @@ export function TransactionSheet() {
               ))}
             </div>
 
-            {txType === 'expense' && (
+            {showAmortize && (
               <div className="tx-amortize-bar">
                 <div className="tx-amortize-head">
                   <span className="tx-amortize-label">预算分摊</span>
