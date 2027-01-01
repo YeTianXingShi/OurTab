@@ -17,12 +17,15 @@ import (
 )
 
 func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*models.BudgetSummary, error) {
+	loc := ref.Location()
 	start, end := computeBudgetCycle(ref, u.CycleStartDay)
 	startStr := start.Format("2006-01-02")
 	endStr := end.Format("2006-01-02")
+	targetIdx := cycleMonthIndex(start)
+	lookbackStartStr := start.AddDate(0, -MaxAmortizeMonths, 0).Format("2006-01-02")
 
 	daysTotal := calendarDaysInclusive(start, end)
-	today := time.Date(ref.Year(), ref.Month(), ref.Day(), 0, 0, 0, 0, ref.Location())
+	today := time.Date(ref.Year(), ref.Month(), ref.Day(), 0, 0, 0, 0, loc)
 	daysLeft := calendarDaysInclusive(today, end)
 	if daysLeft < 1 {
 		daysLeft = 1
@@ -38,33 +41,95 @@ func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*model
 		return nil, err
 	}
 
-	var totalSpent, totalIncome int64
+	var totalIncome int64
 	if err := s.Store.DB.QueryRow(`
-		SELECT
-			COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0)
+		SELECT COALESCE(SUM(amount_cents), 0)
 		FROM transactions
-		WHERE user_id = ? AND occurred_on >= ? AND occurred_on <= ?
-	`, u.ID, startStr, endStr).Scan(&totalSpent, &totalIncome); err != nil {
+		WHERE user_id = ? AND type = 'income' AND occurred_on >= ? AND occurred_on <= ?
+	`, u.ID, startStr, endStr).Scan(&totalIncome); err != nil {
 		return nil, err
 	}
 
-	// Category sub-budgets via single grouped JOIN instead of per-row correlated subquery
+	expRows, err := s.Store.DB.Query(`
+		SELECT t.id, t.client_id, t.user_id, u.display_name, u.avatar,
+		       t.type, t.amount_cents, t.category_id, c.name, c.icon, c.color,
+		       t.scope, t.occurred_on, t.note, t.image_path, t.recurring_rule_id,
+		       COALESCE(t.amortize_months, 1), t.created_at, t.updated_at
+		FROM transactions t
+		JOIN users u ON u.id = t.user_id
+		JOIN categories c ON c.id = t.category_id
+		WHERE t.user_id = ? AND t.type = 'expense'
+		  AND (
+		    (t.occurred_on >= ? AND t.occurred_on <= ?)
+		    OR (t.amortize_months > 1 AND t.occurred_on >= ? AND t.occurred_on < ?)
+		  )
+		ORDER BY t.occurred_on DESC, t.created_at DESC, t.id DESC
+	`, u.ID, startStr, endStr, lookbackStartStr, startStr)
+	if err != nil {
+		return nil, err
+	}
+	defer expRows.Close()
+
+	var totalSpent, amortizedSpent int64
+	spentByCat := make(map[string]int64)
+	amortizedItems := make([]models.AmortizedBudgetItem, 0)
+
+	for expRows.Next() {
+		var t models.Transaction
+		var clientID sql.NullString
+		var recurringID sql.NullString
+		if err := expRows.Scan(
+			&t.ID, &clientID, &t.UserID, &t.UserName, &t.UserAvatar,
+			&t.Type, &t.AmountCents, &t.CategoryID, &t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
+			&t.Scope, &t.OccurredOn, &t.Note, &t.ImagePath, &recurringID,
+			&t.AmortizeMonths, &t.CreatedAt, &t.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if t.AmortizeMonths < 1 {
+			t.AmortizeMonths = 1
+		}
+		if clientID.Valid {
+			t.ClientID = clientID.String
+		}
+		if recurringID.Valid {
+			v := recurringID.String
+			t.RecurringRuleID = &v
+		}
+
+		txDate, parseErr := time.ParseInLocation("2006-01-02", t.OccurredOn, loc)
+		if parseErr != nil {
+			continue
+		}
+		txCycleStart, _ := computeBudgetCycle(txDate, u.CycleStartDay)
+		offset := targetIdx - cycleMonthIndex(txCycleStart)
+		if offset < 0 || offset >= t.AmortizeMonths {
+			continue
+		}
+		periodAmt := amortizedPeriodAmount(t.AmountCents, t.AmortizeMonths, offset)
+		totalSpent += periodAmt
+		spentByCat[t.CategoryID] += periodAmt
+		if t.AmortizeMonths > 1 {
+			amortizedSpent += periodAmt
+			amortizedItems = append(amortizedItems, models.AmortizedBudgetItem{
+				Transaction:       t,
+				PeriodIndex:       offset + 1,
+				AmortizeMonths:    t.AmortizeMonths,
+				PeriodAmountCents: periodAmt,
+			})
+		}
+	}
+	if err := expRows.Err(); err != nil {
+		return nil, err
+	}
+
 	rows, err := s.Store.DB.Query(`
-		SELECT b.category_id, c.name, c.icon, c.color, b.amount_cents,
-		       COALESCE(sp.spent_cents, 0) AS spent_cents
+		SELECT b.category_id, c.name, c.icon, c.color, b.amount_cents
 		FROM budgets b
 		JOIN categories c ON c.id = b.category_id
-		LEFT JOIN (
-			SELECT category_id, SUM(amount_cents) AS spent_cents
-			FROM transactions
-			WHERE user_id = ? AND type = 'expense'
-			  AND occurred_on >= ? AND occurred_on <= ?
-			GROUP BY category_id
-		) sp ON sp.category_id = b.category_id
 		WHERE b.user_id = ? AND b.category_id != '' AND b.amount_cents > 0 AND c.is_archived = 0
 		ORDER BY c.sort_order ASC
-	`, u.ID, startStr, endStr, u.ID)
+	`, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,9 +138,10 @@ func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*model
 	catBudgets := make([]models.CategoryBudgetItem, 0)
 	for rows.Next() {
 		var item models.CategoryBudgetItem
-		if err := rows.Scan(&item.CategoryID, &item.CategoryName, &item.CategoryIcon, &item.CategoryColor, &item.BudgetCents, &item.SpentCents); err != nil {
+		if err := rows.Scan(&item.CategoryID, &item.CategoryName, &item.CategoryIcon, &item.CategoryColor, &item.BudgetCents); err != nil {
 			return nil, err
 		}
+		item.SpentCents = spentByCat[item.CategoryID]
 		item.RemainCents = item.BudgetCents - item.SpentCents
 		catBudgets = append(catBudgets, item)
 	}
@@ -97,10 +163,12 @@ func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*model
 		DaysLeft:            daysLeft,
 		TotalBudgetCents:    totalBudget,
 		TotalSpentCents:     totalSpent,
+		AmortizedSpentCents: amortizedSpent,
 		TotalIncomeCents:    totalIncome,
 		RemainingCents:      remain,
 		DailyAvailableCents: dailyAvail,
 		CategoryBudgets:     catBudgets,
+		AmortizedItems:      amortizedItems,
 	}, nil
 }
 
@@ -146,6 +214,7 @@ func (s *Server) HandleGetBudgetSummary(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusOK, &models.BudgetSummary{
 				ViewScope:       "partner",
 				CategoryBudgets: []models.CategoryBudgetItem{},
+				AmortizedItems:  []models.AmortizedBudgetItem{},
 			})
 			return
 		}
@@ -167,6 +236,7 @@ func (s *Server) HandleGetBudgetSummary(w http.ResponseWriter, r *http.Request) 
 	}
 	combined := *mySum
 	combined.ViewScope = "both"
+	combined.AmortizedItems = append([]models.AmortizedBudgetItem{}, mySum.AmortizedItems...)
 
 	if partner != nil {
 		partnerSum, err := s.computeUserBudgetSummary(partner, ref)
@@ -176,6 +246,7 @@ func (s *Server) HandleGetBudgetSummary(w http.ResponseWriter, r *http.Request) 
 		}
 		combined.TotalBudgetCents += partnerSum.TotalBudgetCents
 		combined.TotalSpentCents += partnerSum.TotalSpentCents
+		combined.AmortizedSpentCents += partnerSum.AmortizedSpentCents
 		combined.TotalIncomeCents += partnerSum.TotalIncomeCents
 		combined.RemainingCents = combined.TotalBudgetCents - combined.TotalSpentCents
 		if combined.RemainingCents > 0 && combined.DaysLeft > 0 {
@@ -202,6 +273,18 @@ func (s *Server) HandleGetBudgetSummary(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		combined.CategoryBudgets = mergedCats
+
+		combined.AmortizedItems = append(combined.AmortizedItems, partnerSum.AmortizedItems...)
+		sort.SliceStable(combined.AmortizedItems, func(i, j int) bool {
+			a, b := combined.AmortizedItems[i].Transaction, combined.AmortizedItems[j].Transaction
+			if a.OccurredOn != b.OccurredOn {
+				return a.OccurredOn > b.OccurredOn
+			}
+			if a.CreatedAt != b.CreatedAt {
+				return a.CreatedAt > b.CreatedAt
+			}
+			return a.ID > b.ID
+		})
 	}
 
 	writeJSON(w, http.StatusOK, &combined)
@@ -621,6 +704,8 @@ func (s *Server) computeUserBudgetHistory(u *models.User, ref time.Time, months 
 	type cycleWindow struct {
 		startStr string
 		endStr   string
+		cycleIdx int
+		startAt  time.Time
 	}
 	windows := make([]cycleWindow, 0, months)
 	for i := 0; i < months; i++ {
@@ -632,6 +717,8 @@ func (s *Server) computeUserBudgetHistory(u *models.User, ref time.Time, months 
 		windows = append(windows, cycleWindow{
 			startStr: pStart.Format("2006-01-02"),
 			endStr:   pEnd.Format("2006-01-02"),
+			cycleIdx: cycleMonthIndex(pStart),
+			startAt:  pStart,
 		})
 		cursor = pStart
 	}
@@ -651,31 +738,51 @@ func (s *Server) computeUserBudgetHistory(u *models.User, ref time.Time, months 
 		}
 	}
 
-	// Single range query covering all completed cycles in the requested window
+	// Single range query covering all completed cycles plus prior amortized expenses that still overlap
 	oldestStart := windows[len(windows)-1].startStr
 	newestEnd := windows[0].endStr
+	lookbackStart := windows[len(windows)-1].startAt.AddDate(0, -MaxAmortizeMonths, 0).Format("2006-01-02")
 	txRows, err := s.Store.DB.Query(`
-		SELECT occurred_on, category_id, amount_cents
+		SELECT occurred_on, category_id, amount_cents, COALESCE(amortize_months, 1)
 		FROM transactions
 		WHERE user_id = ? AND type = 'expense'
-		  AND occurred_on >= ? AND occurred_on <= ?
-	`, u.ID, oldestStart, newestEnd)
+		  AND (
+		    (occurred_on >= ? AND occurred_on <= ?)
+		    OR (amortize_months > 1 AND occurred_on >= ? AND occurred_on < ?)
+		  )
+	`, u.ID, oldestStart, newestEnd, lookbackStart, oldestStart)
 	if err != nil {
 		return nil, err
 	}
 	defer txRows.Close()
 
+	loc := ref.Location()
 	for txRows.Next() {
 		var occurredOn, catID string
 		var amt int64
-		if err := txRows.Scan(&occurredOn, &catID, &amt); err != nil {
+		var amortizeMonths int
+		if err := txRows.Scan(&occurredOn, &catID, &amt, &amortizeMonths); err != nil {
 			return nil, err
 		}
+		if amortizeMonths < 1 {
+			amortizeMonths = 1
+		}
+		txDate, parseErr := time.ParseInLocation("2006-01-02", occurredOn, loc)
+		if parseErr != nil {
+			continue
+		}
+		txCycleStart, _ := computeBudgetCycle(txDate, u.CycleStartDay)
+		txIdx := cycleMonthIndex(txCycleStart)
+
 		for i := range results {
-			if occurredOn >= results[i].CycleStart && occurredOn <= results[i].CycleEnd {
-				results[i].TotalSpentCents += amt
-				results[i].SpentByCat[catID] += amt
-				break
+			offset := windows[i].cycleIdx - txIdx
+			if offset >= 0 && offset < amortizeMonths {
+				periodAmt := amortizedPeriodAmount(amt, amortizeMonths, offset)
+				results[i].TotalSpentCents += periodAmt
+				results[i].SpentByCat[catID] += periodAmt
+				if amortizeMonths <= 1 {
+					break
+				}
 			}
 		}
 	}

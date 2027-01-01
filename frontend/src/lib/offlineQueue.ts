@@ -12,6 +12,7 @@ export interface QueuedTransaction {
   scope: TxScope
   occurredOn: string
   note: string
+  amortizeMonths?: number
   imageBlob?: Blob
   uploadedImagePath?: string
   lastError?: string

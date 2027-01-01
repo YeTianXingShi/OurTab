@@ -149,6 +149,7 @@ export const api = {
     occurredOn: string
     note: string
     imagePath: string
+    amortizeMonths?: number
   }) =>
     request<{ transaction: Transaction; deduplicated?: boolean }>('/api/transactions', {
       method: 'POST',
@@ -164,6 +165,7 @@ export const api = {
       occurredOn: string
       note: string
       imagePath: string
+      amortizeMonths?: number
     },
   ) =>
     request<{ transaction: Transaction }>(`/api/transactions/${id}`, {
@@ -210,6 +212,7 @@ export const api = {
     startDate: string
     endDate: string
     advanceDays: number
+    amortizeMonths?: number
     note: string
     active?: boolean
   }) => request<{ id: string }>('/api/recurring', { method: 'POST', body: JSON.stringify(body) }),
@@ -226,6 +229,7 @@ export const api = {
       startDate: string
       endDate: string
       advanceDays: number
+      amortizeMonths?: number
       note: string
       active: boolean
     },
@@ -243,6 +247,7 @@ export const api = {
       occurredOn?: string
       note?: string
       scope?: TxScope
+      amortizeMonths?: number
     },
   ) =>
     request<{ transaction: Transaction }>(`/api/recurring/${id}/confirm`, {

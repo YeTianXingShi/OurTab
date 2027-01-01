@@ -27,6 +27,7 @@ export function PendingRecurringBanner({ items }: Props) {
   const [amountInput, setAmountInput] = useState('')
   const [dateInput, setDateInput] = useState('')
   const [noteInput, setNoteInput] = useState('')
+  const [amortizeInput, setAmortizeInput] = useState('1')
   const [datePickerOpen, setDatePickerOpen] = useState(false)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
@@ -40,6 +41,7 @@ export function PendingRecurringBanner({ items }: Props) {
     setAmountInput((item.rule.amountCents / 100).toString())
     setDateInput(today)
     setNoteInput(item.rule.note || item.rule.title)
+    setAmortizeInput(String(item.rule.type === 'expense' ? Math.max(1, item.rule.amortizeMonths || 1) : 1))
   }
 
   const handleConfirm = async (item: PendingRecurringItem, useEdited = false) => {
@@ -47,6 +49,15 @@ export function PendingRecurringBanner({ items }: Props) {
     if (Number.isNaN(parsedYuan) || parsedYuan <= 0) {
       toast('请输入有效金额', 'error')
       return
+    }
+    let amortizeMonths = item.rule.type === 'expense' ? Math.max(1, item.rule.amortizeMonths || 1) : 1
+    if (useEdited && item.rule.type === 'expense') {
+      const parsedMonths = parseInt(amortizeInput, 10)
+      if (!Number.isFinite(parsedMonths) || parsedMonths < 1 || parsedMonths > 36) {
+        toast('分摊期数需在 1 至 36 个月之间', 'error')
+        return
+      }
+      amortizeMonths = parsedMonths
     }
     const key = itemKey(item)
     const dueDate = itemDueDate(item)
@@ -60,8 +71,13 @@ export function PendingRecurringBanner({ items }: Props) {
         occurredOn,
         note: useEdited ? noteInput : item.rule.note || item.rule.title,
         scope: item.rule.scope,
+        amortizeMonths,
       })
-      toast(`已确认入账：${item.rule.title}`)
+      toast(
+        amortizeMonths > 1
+          ? `已确认入账：${item.rule.title}（分摊 ${amortizeMonths} 期）`
+          : `已确认入账：${item.rule.title}`,
+      )
       setEditingKey(null)
       bumpDataVersion()
     } catch (err) {
@@ -149,6 +165,7 @@ export function PendingRecurringBanner({ items }: Props) {
           const isBusy = busyKey === key
           const freqLabel = formatRecurringFrequencyLabel(item.rule)
           const catColor = item.rule.categoryColor || '#7C5CDB'
+          const ruleAmortize = item.rule.type === 'expense' ? Math.max(1, item.rule.amortizeMonths || 1) : 1
           return (
             <div key={key} className="pending-rec-card">
               <div className="rec-rule-top">
@@ -171,6 +188,9 @@ export function PendingRecurringBanner({ items }: Props) {
                       <span className={`pill ${item.rule.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
                         {item.rule.scope === 'shared' ? '公共' : '个人'}
                       </span>
+                      {ruleAmortize > 1 && (
+                        <span className="pill pill-amortize num">分摊 {ruleAmortize} 期</span>
+                      )}
                       {renderStatusPill(item)}
                     </div>
                     <div className="rec-rule-sub num">
@@ -213,6 +233,23 @@ export function PendingRecurringBanner({ items }: Props) {
                         </span>
                       </span>
                     </button>
+                    {item.rule.type === 'expense' && (
+                      <div className="pending-amortize-field">
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>分摊</span>
+                        <input
+                          className="input num"
+                          style={{ background: 'var(--surface)', padding: '6px 8px', textAlign: 'center' }}
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={36}
+                          value={amortizeInput}
+                          onChange={(e) => setAmortizeInput(e.target.value)}
+                          aria-label="分摊期数（1为不分摊）"
+                        />
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>期</span>
+                      </div>
+                    )}
                     <input
                       className="input"
                       style={{ background: 'var(--surface)' }}

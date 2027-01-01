@@ -38,6 +38,11 @@ export function TransactionItem({ tx, showOwner = false }: Props) {
           <span className={`pill ${tx.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
             {tx.scope === 'shared' ? '公共' : '个人'}
           </span>
+          {tx.type === 'expense' && (tx.amortizeMonths || 1) > 1 && (
+            <span className="pill pill-amortize num">
+              分摊 {tx.amortizeMonths} 期 · {formatMoney(Math.floor(tx.amountCents / (tx.amortizeMonths || 1)))}/月
+            </span>
+          )}
           {showOwner && tx.userName && (
             <span className="pill pill-personal">
               {tx.userAvatar} {tx.userName}

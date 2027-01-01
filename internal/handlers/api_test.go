@@ -375,17 +375,18 @@ func TestRecurringBillLifecycle(t *testing.T) {
 		return out.Pending
 	}
 
-	// 1. Quarterly rent anchored on 2026-01-31 with 5-day advance reminder
+	// 1. Quarterly rent anchored on 2026-01-31 with 5-day advance reminder & 3-month budget amortization
 	rec := doReq(t, env.handler, "POST", "/api/recurring", map[string]any{
-		"title":       "季付房租",
-		"type":        "expense",
-		"amountCents": 200000,
-		"categoryId":  "exp_housing",
-		"scope":       "shared",
-		"frequency":   "month",
-		"interval":    3,
-		"startDate":   "2026-01-31",
-		"advanceDays": 5,
+		"title":          "季付房租",
+		"type":           "expense",
+		"amountCents":    200000,
+		"categoryId":     "exp_housing",
+		"scope":          "shared",
+		"frequency":      "month",
+		"interval":       3,
+		"startDate":      "2026-01-31",
+		"advanceDays":    5,
+		"amortizeMonths": 3,
 	}, aliceCookies)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create recurring failed: %d %s", rec.Code, rec.Body.String())
@@ -397,8 +398,8 @@ func TestRecurringBillLifecycle(t *testing.T) {
 
 	// On 2026-04-25 (5 days before clamped 2026-04-30): upcoming pending, budget NOT auto-deducted
 	items := getPending("2026-04-25")
-	if len(items) != 1 || items[0].DueDate != "2026-04-30" || items[0].Status != "upcoming" {
-		t.Fatalf("expected upcoming 2026-04-30 on 2026-04-25, got %+v", items)
+	if len(items) != 1 || items[0].DueDate != "2026-04-30" || items[0].Status != "upcoming" || items[0].Rule.AmortizeMonths != 3 {
+		t.Fatalf("expected upcoming 2026-04-30 with amortizeMonths=3, got %+v", items)
 	}
 	sumRec := doReq(t, env.handler, "GET", "/api/budgets/summary?view=mine&date=2026-04-25", nil, aliceCookies)
 	var sum models.BudgetSummary
@@ -407,11 +408,11 @@ func TestRecurringBillLifecycle(t *testing.T) {
 		t.Fatalf("pending recurring must not auto-deduct budget, got spent=%d", sum.TotalSpentCents)
 	}
 
-	// Confirm with adjusted amount ¥2100 -> deducts budget and clears pending
+	// Confirm with ¥2100.01 (remainder 1 cent -> period 1 = 70001, periods 2 & 3 = 70000)
 	confRec := doReq(t, env.handler, "POST", "/api/recurring/"+rentRule.ID+"/confirm", map[string]any{
 		"dueDate":     "2026-04-30",
 		"occurredOn":  "2026-04-25",
-		"amountCents": 210000,
+		"amountCents": 210001,
 	}, aliceCookies)
 	if confRec.Code != http.StatusCreated {
 		t.Fatalf("confirm failed: %d %s", confRec.Code, confRec.Body.String())
@@ -420,19 +421,50 @@ func TestRecurringBillLifecycle(t *testing.T) {
 		Transaction models.Transaction `json:"transaction"`
 	}
 	_ = json.Unmarshal(confRec.Body.Bytes(), &confResp)
+	if confResp.Transaction.AmortizeMonths != 3 {
+		t.Fatalf("expected confirmed tx amortizeMonths=3, got %d", confResp.Transaction.AmortizeMonths)
+	}
 
+	// Period 1 (Apr): 70001; Period 2 (May): 70000; Period 4 (Jul): 0; Stats (Apr) keeps real cashflow 210001
 	sumRec = doReq(t, env.handler, "GET", "/api/budgets/summary?view=mine&date=2026-04-25", nil, aliceCookies)
 	_ = json.Unmarshal(sumRec.Body.Bytes(), &sum)
-	if sum.RemainingCents != 290000 {
-		t.Fatalf("expected remaining 290000 after confirm, got %d", sum.RemainingCents)
+	if sum.TotalSpentCents != 70001 || sum.AmortizedSpentCents != 70001 || sum.RemainingCents != 429999 || len(sum.AmortizedItems) != 1 || sum.AmortizedItems[0].PeriodIndex != 1 {
+		t.Fatalf("unexpected Apr amortized summary: %+v", sum)
+	}
+	sumRec = doReq(t, env.handler, "GET", "/api/budgets/summary?view=mine&date=2026-05-10", nil, aliceCookies)
+	_ = json.Unmarshal(sumRec.Body.Bytes(), &sum)
+	if sum.TotalSpentCents != 70000 || sum.AmortizedSpentCents != 70000 || len(sum.AmortizedItems) != 1 || sum.AmortizedItems[0].PeriodIndex != 2 {
+		t.Fatalf("unexpected May amortized summary: %+v", sum)
+	}
+	sumRec = doReq(t, env.handler, "GET", "/api/budgets/summary?view=mine&date=2026-07-10", nil, aliceCookies)
+	_ = json.Unmarshal(sumRec.Body.Bytes(), &sum)
+	if sum.TotalSpentCents != 0 || len(sum.AmortizedItems) != 0 {
+		t.Fatalf("expected Jul cycle expired (0 spent), got %+v", sum)
+	}
+	var hist models.BudgetHistoryResponse
+	histRec := doReq(t, env.handler, "GET", "/api/budgets/history?view=mine&months=6&date=2026-07-10", nil, aliceCookies)
+	_ = json.Unmarshal(histRec.Body.Bytes(), &hist)
+	if len(hist.Cycles) < 3 || hist.Cycles[0].TotalSpentCents != 70000 || hist.Cycles[1].TotalSpentCents != 70000 || hist.Cycles[2].TotalSpentCents != 70001 {
+		t.Fatalf("unexpected amortized history cycles: %+v", hist.Cycles)
+	}
+	var stats models.StatsResponse
+	statsRec := doReq(t, env.handler, "GET", "/api/stats?view=mine&period=month&date=2026-04", nil, aliceCookies)
+	_ = json.Unmarshal(statsRec.Body.Bytes(), &stats)
+	if stats.TotalExpense != 210001 {
+		t.Fatalf("stats must preserve real payment cashflow 210001, got %d", stats.TotalExpense)
 	}
 	if len(getPending("2026-04-30")) != 0 {
 		t.Fatal("expected 0 pending after confirm")
 	}
 
-	// Delete confirmed transaction -> occurrence reappears and can be re-confirmed
+	// Delete confirmed transaction -> revokes all amortized periods and resurfaces pending occurrence
 	if r := doReq(t, env.handler, "DELETE", "/api/transactions/"+confResp.Transaction.ID, nil, aliceCookies); r.Code != http.StatusOK {
 		t.Fatalf("delete confirmed tx failed: %d", r.Code)
+	}
+	sumRec = doReq(t, env.handler, "GET", "/api/budgets/summary?view=mine&date=2026-05-10", nil, aliceCookies)
+	_ = json.Unmarshal(sumRec.Body.Bytes(), &sum)
+	if sum.TotalSpentCents != 0 {
+		t.Fatalf("expected May amortized spend revoked after delete, got %d", sum.TotalSpentCents)
 	}
 	if items = getPending("2026-04-30"); len(items) != 1 || items[0].DueDate != "2026-04-30" {
 		t.Fatalf("expected 2026-04-30 to resurface after tx deletion, got %+v", items)

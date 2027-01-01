@@ -167,6 +167,7 @@ export function HomePage() {
           occurredOn: item.occurredOn,
           note: item.note,
           imagePath: item.uploadedImagePath || '',
+          amortizeMonths: item.type === 'expense' ? item.amortizeMonths || 1 : 1,
           localImageUrl: offlinePhotoUrls.get(item.clientId),
           createdAt: item.createdAt,
           updatedAt: item.createdAt,
@@ -182,18 +183,29 @@ export function HomePage() {
     })
   }, [transactions, pendingOffline, offlinePhotoUrls, viewScope, user, categories, filterScope, filterType, debouncedSearch])
 
-  // Offline expense delta for current budget cycle
-  const offlineExpenseDelta = useMemo(() => {
-    if (!budget || viewScope === 'partner' || !user) return 0
-    return pendingOffline
-      .filter(
-        (item) =>
-          item.userId === user.id &&
-          item.type === 'expense' &&
-          item.occurredOn >= budget.cycleStart &&
-          item.occurredOn <= budget.cycleEnd,
-      )
-      .reduce((sum, item) => sum + item.amountCents, 0)
+  // Offline expense delta for current budget cycle (using period-1 amount for amortized items)
+  const { offlineExpenseDelta, offlineAmortizedDelta } = useMemo(() => {
+    if (!budget || viewScope === 'partner' || !user) {
+      return { offlineExpenseDelta: 0, offlineAmortizedDelta: 0 }
+    }
+    let expenseDelta = 0
+    let amortizedDelta = 0
+    for (const item of pendingOffline) {
+      if (
+        item.userId === user.id &&
+        item.type === 'expense' &&
+        item.occurredOn >= budget.cycleStart &&
+        item.occurredOn <= budget.cycleEnd
+      ) {
+        const n = Math.max(1, item.amortizeMonths || 1)
+        const period1 = n > 1 ? Math.floor(item.amountCents / n) + (item.amountCents % n) : item.amountCents
+        expenseDelta += period1
+        if (n > 1) {
+          amortizedDelta += period1
+        }
+      }
+    }
+    return { offlineExpenseDelta: expenseDelta, offlineAmortizedDelta: amortizedDelta }
   }, [budget, pendingOffline, viewScope, user])
 
   // Group by date
@@ -279,6 +291,7 @@ export function HomePage() {
       <BudgetCard
         summary={budget}
         offlineExpenseDeltaCents={offlineExpenseDelta}
+        offlineAmortizedDeltaCents={offlineAmortizedDelta}
         canEdit={viewScope === 'mine'}
         onManageBudget={() => setTab('budget')}
       />

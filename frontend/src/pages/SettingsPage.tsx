@@ -66,6 +66,7 @@ export function SettingsPage() {
   const [recHasEnd, setRecHasEnd] = useState(false)
   const [recEndDate, setRecEndDate] = useState('')
   const [recAdvanceDays, setRecAdvanceDays] = useState('0')
+  const [recAmortizeMonths, setRecAmortizeMonths] = useState('1')
   const [recNote, setRecNote] = useState('')
   const [startDatePickerOpen, setStartDatePickerOpen] = useState(false)
   const [endDatePickerOpen, setEndDatePickerOpen] = useState(false)
@@ -93,6 +94,13 @@ export function SettingsPage() {
     if (!Number.isFinite(n) || n < 0) return 0
     return Math.min(30, n)
   }, [recAdvanceDays])
+
+  const parsedRecAmortize = useMemo(() => {
+    if (recType !== 'expense') return 1
+    const n = parseInt(recAmortizeMonths, 10)
+    if (!Number.isFinite(n) || n < 1) return 1
+    return Math.min(36, n)
+  }, [recType, recAmortizeMonths])
 
   const activePresetId = useMemo(() => {
     if (recCustomCycle) return 'custom'
@@ -204,6 +212,7 @@ export function SettingsPage() {
     setRecHasEnd(false)
     setRecEndDate('')
     setRecAdvanceDays('0')
+    setRecAmortizeMonths('1')
     setRecNote('')
     setRecFormOpen(true)
   }
@@ -225,6 +234,7 @@ export function SettingsPage() {
     setRecHasEnd(Boolean(r.endDate))
     setRecEndDate(r.endDate || '')
     setRecAdvanceDays(String(r.advanceDays || 0))
+    setRecAmortizeMonths(String(r.type === 'expense' ? Math.max(1, r.amortizeMonths || 1) : 1))
     setRecNote(r.note)
     setRecFormOpen(true)
   }
@@ -245,6 +255,15 @@ export function SettingsPage() {
     if (!Number.isFinite(advNum) || advNum < 0 || advNum > 30) {
       toast('提前提醒天数需在 0-30 天之间', 'error')
       return
+    }
+    let amortizeNum = 1
+    if (recType === 'expense') {
+      const parsed = parseInt(recAmortizeMonths, 10)
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 36) {
+        toast('默认分摊期数需在 1-36 个月之间', 'error')
+        return
+      }
+      amortizeNum = parsed
     }
     if (!recStartDate) {
       toast('请选择首次到期日', 'error')
@@ -267,6 +286,7 @@ export function SettingsPage() {
         startDate: recStartDate,
         endDate: recHasEnd ? recEndDate : '',
         advanceDays: advNum,
+        amortizeMonths: amortizeNum,
         note: recNote.trim(),
         active: editingRule ? editingRule.active : true,
       }
@@ -298,6 +318,7 @@ export function SettingsPage() {
         startDate: r.startDate || todayISO(),
         endDate: r.endDate || '',
         advanceDays: r.advanceDays || 0,
+        amortizeMonths: r.type === 'expense' ? Math.max(1, r.amortizeMonths || 1) : 1,
         note: r.note,
         active: !r.active,
       })
@@ -536,6 +557,9 @@ export function SettingsPage() {
                           <span className={`pill ${r.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
                             {r.scope === 'shared' ? '公共' : '个人'}
                           </span>
+                          {r.type === 'expense' && (r.amortizeMonths || 1) > 1 && (
+                            <span className="pill pill-amortize num">默认分摊 {r.amortizeMonths} 期</span>
+                          )}
                           {r.ended ? (
                             <span
                               className="pill"
@@ -974,6 +998,62 @@ export function SettingsPage() {
                         </div>
                       </div>
                     </div>
+
+                    {recType === 'expense' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                        <div className="rec-block-label" style={{ marginBottom: 0 }}>
+                          <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
+                            预算分摊（确认入账时默认按月分摊）
+                          </span>
+                          <span className="num" style={{ fontSize: 12, color: 'var(--primary)' }}>
+                            {parsedRecAmortize > 1
+                              ? `默认分摊 ${parsedRecAmortize} 期`
+                              : '不分摊'}
+                          </span>
+                        </div>
+                        <div className="rec-inline-stepper">
+                          <div className="rec-chip-row">
+                            {[
+                              { value: 1, label: '不分摊' },
+                              { value: 3, label: '3期' },
+                              { value: 6, label: '6期' },
+                              { value: 12, label: '12期' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                className={`rec-chip ${parsedRecAmortize === opt.value && recAmortizeMonths === String(opt.value) ? 'active' : ''}`}
+                                onClick={() => setRecAmortizeMonths(String(opt.value))}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>自定义</span>
+                            <input
+                              id="rec-amortize-input"
+                              className="input num"
+                              style={{
+                                width: 62,
+                                textAlign: 'center',
+                                padding: '5px 6px',
+                                fontSize: 13,
+                                background: 'var(--surface)',
+                              }}
+                              type="number"
+                              inputMode="numeric"
+                              min={1}
+                              max={36}
+                              value={recAmortizeMonths}
+                              onChange={(e) => setRecAmortizeMonths(e.target.value)}
+                              aria-label="默认分摊期数"
+                            />
+                            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>期</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Live next occurrences preview */}

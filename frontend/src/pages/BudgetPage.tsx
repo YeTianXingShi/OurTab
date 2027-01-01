@@ -128,8 +128,8 @@ function CycleCategoryBreakdown({ item }: { item: BudgetHistoryItem }) {
 }
 
 export function BudgetPage() {
-  const { refreshMe } = useAuth()
-  const { viewScope, categories, dataVersion, bumpDataVersion, toast } = useApp()
+  const { user, refreshMe } = useAuth()
+  const { viewScope, categories, dataVersion, bumpDataVersion, toast, openEditSheet } = useApp()
 
   const [subTab, setSubTab] = useState<BudgetSubTab>('current')
   const [historyMonths, setHistoryMonths] = useState<6 | 12>(6)
@@ -138,6 +138,7 @@ export function BudgetPage() {
   const [history, setHistory] = useState<BudgetHistoryResponse | null>(null)
   const [historyLoading, setHistoryLoading] = useState(true)
   const [expandedCycles, setExpandedCycles] = useState<Record<string, boolean>>({})
+  const [amortizedExpanded, setAmortizedExpanded] = useState(false)
 
   const [totalYuan, setTotalYuan] = useState('')
   const [cycleStartDay, setCycleStartDay] = useState(1)
@@ -440,6 +441,9 @@ export function BudgetPage() {
                 <div className="kpi-card">
                   <div className="kpi-label">本周期已花</div>
                   <div className="kpi-value num">{formatMoney(summary.totalSpentCents)}</div>
+                  {summary.amortizedSpentCents > 0 && (
+                    <div className="kpi-sub num">含分摊 {formatMoney(summary.amortizedSpentCents)}</div>
+                  )}
                 </div>
                 <div className="kpi-card">
                   <div className="kpi-label">剩余可用</div>
@@ -510,6 +514,85 @@ export function BudgetPage() {
                     查看复盘 <ChevronRight size={14} />
                   </span>
                 </button>
+              )}
+            </section>
+          )}
+
+          {summary && summary.amortizedItems && summary.amortizedItems.length > 0 && (
+            <section className="card card-compact" aria-label="本月分摊中明细">
+              <button
+                id="budget-amortized-toggle"
+                type="button"
+                className="amortized-collapse-trigger"
+                aria-expanded={amortizedExpanded}
+                onClick={() => setAmortizedExpanded((v) => !v)}
+              >
+                <div className="amortized-collapse-left">
+                  <span className="section-title" style={{ fontSize: 14.5 }}>本月分摊中</span>
+                  <span className="rec-count-badge num">{summary.amortizedItems.length}</span>
+                  <span className="section-subtitle num">
+                    计入本周期 {formatMoney(summary.amortizedSpentCents)}
+                  </span>
+                </div>
+                <span className="amortized-collapse-chevron">
+                  {amortizedExpanded ? '收起' : '展开明细'}
+                  {amortizedExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                </span>
+              </button>
+
+              {amortizedExpanded && (
+                <div className="amortized-item-list">
+                  {summary.amortizedItems.map((item) => {
+                    const tx = item.transaction
+                    const isOwn = user?.id === tx.userId
+                    const catColor = tx.categoryColor || '#7C5CDB'
+                    return (
+                      <div
+                        key={tx.id}
+                        className={`amortized-item-row ${isOwn ? 'is-clickable' : ''}`}
+                        role={isOwn ? 'button' : undefined}
+                        tabIndex={isOwn ? 0 : undefined}
+                        onClick={() => {
+                          if (isOwn) openEditSheet(tx)
+                        }}
+                        onKeyDown={(e) => {
+                          if (isOwn && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault()
+                            openEditSheet(tx)
+                          }
+                        }}
+                      >
+                        <div className="cat-badge" style={{ width: 34, height: 34, backgroundColor: `${catColor}1E` }}>
+                          <CategoryIcon name={tx.categoryIcon} size={16} color={catColor} />
+                        </div>
+                        <div className="amortized-item-main">
+                          <div className="amortized-item-title">
+                            <span style={{ fontWeight: 600, fontSize: 13.5 }}>
+                              {tx.note || tx.categoryName || '分摊支出'}
+                            </span>
+                            <span className="pill pill-amortize num">
+                              第 {item.periodIndex}/{item.amortizeMonths} 期
+                            </span>
+                            {viewScope === 'both' && tx.userName && (
+                              <span className="pill pill-personal">
+                                {tx.userAvatar} {tx.userName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="amortized-item-sub num">
+                            {tx.categoryName} · 原单 {tx.occurredOn} 实付 {formatMoney(tx.amountCents)}
+                          </div>
+                        </div>
+                        <div className="amortized-item-right">
+                          <span className="num" style={{ fontWeight: 700, fontSize: 14 }}>
+                            -{formatMoney(item.periodAmountCents)}
+                          </span>
+                          {isOwn && <ChevronRight size={14} style={{ color: 'var(--text-muted)' }} />}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
               )}
             </section>
           )}

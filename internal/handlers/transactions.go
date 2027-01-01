@@ -36,7 +36,7 @@ func (s *Server) fetchTransactionByID(id string) (*models.Transaction, error) {
 		SELECT t.id, t.client_id, t.user_id, u.display_name, u.avatar,
 		       t.type, t.amount_cents, t.category_id, c.name, c.icon, c.color,
 		       t.scope, t.occurred_on, t.note, t.image_path, t.recurring_rule_id,
-		       t.created_at, t.updated_at
+		       COALESCE(t.amortize_months, 1), t.created_at, t.updated_at
 		FROM transactions t
 		JOIN users u ON u.id = t.user_id
 		JOIN categories c ON c.id = t.category_id
@@ -45,13 +45,16 @@ func (s *Server) fetchTransactionByID(id string) (*models.Transaction, error) {
 		&t.ID, &clientID, &t.UserID, &t.UserName, &t.UserAvatar,
 		&t.Type, &t.AmountCents, &t.CategoryID, &t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 		&t.Scope, &t.OccurredOn, &t.Note, &t.ImagePath, &recurringID,
-		&t.CreatedAt, &t.UpdatedAt,
+		&t.AmortizeMonths, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if t.AmortizeMonths < 1 {
+		t.AmortizeMonths = 1
 	}
 	if clientID.Valid {
 		t.ClientID = clientID.String
@@ -133,7 +136,7 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 		SELECT t.id, t.client_id, t.user_id, u.display_name, u.avatar,
 		       t.type, t.amount_cents, t.category_id, c.name, c.icon, c.color,
 		       t.scope, t.occurred_on, t.note, t.image_path, t.recurring_rule_id,
-		       t.created_at, t.updated_at
+		       COALESCE(t.amortize_months, 1), t.created_at, t.updated_at
 		FROM transactions t
 		JOIN users u ON u.id = t.user_id
 		JOIN categories c ON c.id = t.category_id
@@ -159,10 +162,13 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 			&t.ID, &clientID, &t.UserID, &t.UserName, &t.UserAvatar,
 			&t.Type, &t.AmountCents, &t.CategoryID, &t.CategoryName, &t.CategoryIcon, &t.CategoryColor,
 			&t.Scope, &t.OccurredOn, &t.Note, &t.ImagePath, &recurringID,
-			&t.CreatedAt, &t.UpdatedAt,
+			&t.AmortizeMonths, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "读取账单数据失败")
 			return
+		}
+		if t.AmortizeMonths < 1 {
+			t.AmortizeMonths = 1
 		}
 		if clientID.Valid {
 			t.ClientID = clientID.String
@@ -192,14 +198,15 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 }
 
 type transactionPayload struct {
-	ClientID    string `json:"clientId"`
-	Type        string `json:"type"`
-	AmountCents int64  `json:"amountCents"`
-	CategoryID  string `json:"categoryId"`
-	Scope       string `json:"scope"`
-	OccurredOn  string `json:"occurredOn"`
-	Note        string `json:"note"`
-	ImagePath   string `json:"imagePath"`
+	ClientID       string `json:"clientId"`
+	Type           string `json:"type"`
+	AmountCents    int64  `json:"amountCents"`
+	CategoryID     string `json:"categoryId"`
+	Scope          string `json:"scope"`
+	OccurredOn     string `json:"occurredOn"`
+	Note           string `json:"note"`
+	ImagePath      string `json:"imagePath"`
+	AmortizeMonths int    `json:"amortizeMonths"`
 }
 
 func validateDateStr(s string) bool {
@@ -271,6 +278,11 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "金额需大于 0 且不超过 1 亿元")
 		return
 	}
+	amortizeMonths, errMsg := normalizeAmortizeMonths(req.Type, req.AmortizeMonths)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, errMsg)
+		return
+	}
 	if req.Scope != "personal" && req.Scope != "shared" {
 		req.Scope = "personal"
 	}
@@ -308,9 +320,9 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 	}
 
 	if _, err := s.Store.DB.Exec(`
-		INSERT INTO transactions (id, client_id, user_id, type, amount_cents, category_id, scope, occurred_on, note, image_path, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, clientIDArg, myID, req.Type, req.AmountCents, req.CategoryID, req.Scope, req.OccurredOn, req.Note, req.ImagePath, now, now); err != nil {
+		INSERT INTO transactions (id, client_id, user_id, type, amount_cents, category_id, scope, occurred_on, note, image_path, amortize_months, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, clientIDArg, myID, req.Type, req.AmountCents, req.CategoryID, req.Scope, req.OccurredOn, req.Note, req.ImagePath, amortizeMonths, now, now); err != nil {
 		// Handle concurrent duplicate client_id race atomically instead of returning 500
 		if req.ClientID != "" && strings.Contains(strings.ToLower(err.Error()), "unique") {
 			var existingID string
@@ -367,6 +379,11 @@ func (s *Server) HandleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "金额需大于 0 且不超过 1 亿元")
 		return
 	}
+	amortizeMonths, errMsg := normalizeAmortizeMonths(req.Type, req.AmortizeMonths)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, errMsg)
+		return
+	}
 	if req.Scope != "personal" && req.Scope != "shared" {
 		req.Scope = "personal"
 	}
@@ -392,9 +409,9 @@ func (s *Server) HandleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.Store.DB.Exec(`
 		UPDATE transactions
-		SET type = ?, amount_cents = ?, category_id = ?, scope = ?, occurred_on = ?, note = ?, image_path = ?, updated_at = ?
+		SET type = ?, amount_cents = ?, category_id = ?, scope = ?, occurred_on = ?, note = ?, image_path = ?, amortize_months = ?, updated_at = ?
 		WHERE id = ? AND user_id = ?
-	`, req.Type, req.AmountCents, req.CategoryID, req.Scope, req.OccurredOn, strings.TrimSpace(req.Note), newImage, now, id, myID); err != nil {
+	`, req.Type, req.AmountCents, req.CategoryID, req.Scope, req.OccurredOn, strings.TrimSpace(req.Note), newImage, amortizeMonths, now, id, myID); err != nil {
 		writeError(w, http.StatusInternalServerError, "更新账单失败")
 		return
 	}

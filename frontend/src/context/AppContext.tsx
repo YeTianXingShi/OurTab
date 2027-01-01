@@ -263,6 +263,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               occurredOn: item.occurredOn,
               note: item.note,
               imagePath,
+              amortizeMonths: item.type === 'expense' ? item.amortizeMonths || 1 : 1,
             })
             await removeOfflineTransaction(item.clientId)
             syncedCount++

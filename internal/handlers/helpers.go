@@ -19,6 +19,9 @@ import (
 // (1e10 cents) to prevent integer overflow during aggregations while far exceeding real household needs.
 const MaxAmountCents int64 = 10_000_000_000
 
+// MaxAmortizeMonths caps multi-month budget amortization at 36 billing cycles (3 years).
+const MaxAmortizeMonths = 36
+
 type Server struct {
 	Store            *db.Store
 	Auth             *auth.Manager
@@ -195,4 +198,38 @@ func calendarDaysInclusive(start, end time.Time) int {
 
 func daysInMonth(year int, month time.Month) int {
 	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+}
+
+func normalizeAmortizeMonths(txType string, raw int) (int, string) {
+	if raw == 0 {
+		return 1, ""
+	}
+	if raw < 1 || raw > MaxAmortizeMonths {
+		return 0, "分摊期数需在 1 至 36 个月之间"
+	}
+	if txType != "expense" && raw > 1 {
+		return 0, "仅支出账单支持按月分摊"
+	}
+	if txType != "expense" {
+		return 1, ""
+	}
+	return raw, ""
+}
+
+func cycleMonthIndex(cycleStart time.Time) int {
+	return cycleStart.Year()*12 + int(cycleStart.Month()-1)
+}
+
+// amortizedPeriodAmount splits amountCents across amortizeMonths periods with any remainder
+// assigned to the first period (periodOffset == 0) so the sum strictly equals amountCents.
+func amortizedPeriodAmount(amountCents int64, amortizeMonths int, periodOffset int) int64 {
+	if amortizeMonths <= 1 {
+		return amountCents
+	}
+	n := int64(amortizeMonths)
+	base := amountCents / n
+	if periodOffset == 0 {
+		return base + (amountCents % n)
+	}
+	return base
 }

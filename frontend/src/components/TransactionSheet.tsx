@@ -31,6 +31,9 @@ export function TransactionSheet() {
   const [scope, setScope] = useState<TxScope>('personal')
   const [occurredOn, setOccurredOn] = useState(todayISO())
   const [note, setNote] = useState('')
+  const [amortizeMonths, setAmortizeMonths] = useState(1)
+  const [customAmortize, setCustomAmortize] = useState(false)
+  const [amortizeInput, setAmortizeInput] = useState('3')
   const [existingImagePath, setExistingImagePath] = useState('')
   const [selectedBlob, setSelectedBlob] = useState<Blob | null>(null)
   const [previewUrl, setPreviewUrl] = useState('')
@@ -51,12 +54,17 @@ export function TransactionSheet() {
     setDatePickerOpen(false)
     setNoteFocused(false)
     if (editingTx) {
+      const initAmortize = editingTx.type === 'expense' ? Math.max(1, editingTx.amortizeMonths || 1) : 1
+      const isPreset = initAmortize === 1 || initAmortize === 3 || initAmortize === 6 || initAmortize === 12
       setTxType(editingTx.type)
       setAmountExpr(centsToPlainYuan(editingTx.amountCents))
       setCategoryId(editingTx.categoryId)
       setScope(editingTx.scope)
       setOccurredOn(editingTx.occurredOn)
       setNote(editingTx.note || '')
+      setAmortizeMonths(initAmortize)
+      setCustomAmortize(!isPreset)
+      setAmortizeInput(String(initAmortize > 1 ? initAmortize : 3))
       setExistingImagePath(editingTx.imagePath || '')
       setSelectedBlob(null)
       setPreviewUrl(editingTx.imagePath ? `/api/uploads/${editingTx.imagePath}` : '')
@@ -66,6 +74,9 @@ export function TransactionSheet() {
       setScope('personal')
       setOccurredOn(sheetDefaultDate || todayISO())
       setNote('')
+      setAmortizeMonths(1)
+      setCustomAmortize(false)
+      setAmortizeInput('3')
       setExistingImagePath('')
       setSelectedBlob(null)
       setPreviewUrl('')
@@ -82,6 +93,13 @@ export function TransactionSheet() {
   }, [sheetOpen, filteredCategories, categoryId])
 
   useEffect(() => {
+    if (txType !== 'expense') {
+      setAmortizeMonths(1)
+      setCustomAmortize(false)
+    }
+  }, [txType])
+
+  useEffect(() => {
     return () => {
       if (previewUrl && previewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(previewUrl)
@@ -95,6 +113,14 @@ export function TransactionSheet() {
   }, [amountExpr])
   const pendingOp = hasPendingOperator(amountExpr)
 
+  const resolvedAmortizeMonths = useMemo(() => {
+    if (txType !== 'expense') return 1
+    if (!customAmortize) return amortizeMonths
+    const parsed = parseInt(amortizeInput, 10)
+    if (!Number.isFinite(parsed)) return 0
+    return parsed
+  }, [txType, customAmortize, amortizeMonths, amortizeInput])
+
   const submitTransaction = useCallback(async () => {
     if (submitting) return
     const cents = evaluateAmountExpression(amountExpr.trim().replace(/[+\-*/×÷]+$/, ''))
@@ -105,6 +131,19 @@ export function TransactionSheet() {
     if (!categoryId) {
       toast('请选择分类', 'error')
       return
+    }
+    let finalAmortize = 1
+    if (txType === 'expense') {
+      if (customAmortize) {
+        const parsed = parseInt(amortizeInput, 10)
+        if (!Number.isFinite(parsed) || parsed < 2 || parsed > 36) {
+          toast('自定义分摊期数需在 2 至 36 个月之间', 'error')
+          return
+        }
+        finalAmortize = parsed
+      } else {
+        finalAmortize = amortizeMonths
+      }
     }
     setSubmitting(true)
     try {
@@ -124,6 +163,7 @@ export function TransactionSheet() {
           occurredOn,
           note: note.trim(),
           imagePath,
+          amortizeMonths: finalAmortize,
         })
         toast('已更新账单')
         bumpDataVersion()
@@ -143,6 +183,7 @@ export function TransactionSheet() {
             scope,
             occurredOn,
             note: note.trim(),
+            amortizeMonths: finalAmortize,
             imageBlob: selectedBlob || undefined,
             createdAt: new Date().toISOString(),
           })
@@ -166,8 +207,15 @@ export function TransactionSheet() {
           occurredOn,
           note: note.trim(),
           imagePath,
+          amortizeMonths: finalAmortize,
         })
-        toast(txType === 'expense' ? '已记一笔支出' : '已记一笔收入')
+        toast(
+          txType === 'expense'
+            ? finalAmortize > 1
+              ? `已记支出并分摊 ${finalAmortize} 期`
+              : '已记一笔支出'
+            : '已记一笔收入',
+        )
         bumpDataVersion()
         closeSheet()
       } catch (err) {
@@ -181,6 +229,7 @@ export function TransactionSheet() {
             scope,
             occurredOn,
             note: note.trim(),
+            amortizeMonths: finalAmortize,
             imageBlob: selectedBlob || undefined,
             createdAt: new Date().toISOString(),
           })
@@ -199,10 +248,13 @@ export function TransactionSheet() {
     submitting,
     amountExpr,
     categoryId,
+    txType,
+    customAmortize,
+    amortizeInput,
+    amortizeMonths,
     existingImagePath,
     editingTx,
     selectedBlob,
-    txType,
     scope,
     occurredOn,
     note,
@@ -413,6 +465,74 @@ export function TransactionSheet() {
                 </button>
               ))}
             </div>
+
+            {txType === 'expense' && (
+              <div className="tx-amortize-bar">
+                <div className="tx-amortize-head">
+                  <span className="tx-amortize-label">预算分摊</span>
+                  {resolvedAmortizeMonths > 1 && evaluatedCents && evaluatedCents > 0 ? (
+                    <span className="tx-amortize-preview num">
+                      {evaluatedCents % resolvedAmortizeMonths === 0
+                        ? `每期 ${formatMoney(evaluatedCents / resolvedAmortizeMonths)} × ${resolvedAmortizeMonths} 期`
+                        : `首期 ${formatMoney(Math.floor(evaluatedCents / resolvedAmortizeMonths) + (evaluatedCents % resolvedAmortizeMonths))}，余期 ${formatMoney(Math.floor(evaluatedCents / resolvedAmortizeMonths))}`}
+                    </span>
+                  ) : (
+                    <span className="tx-amortize-preview">仅按月分摊预算，流水保留实付</span>
+                  )}
+                </div>
+                <div className="tx-amortize-chips">
+                  {[
+                    { value: 1, label: '不分摊' },
+                    { value: 3, label: '3期' },
+                    { value: 6, label: '6期' },
+                    { value: 12, label: '12期' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      id={`tx-amortize-${opt.value}`}
+                      className={`rec-chip ${!customAmortize && amortizeMonths === opt.value ? 'active' : ''}`}
+                      onClick={() => {
+                        setCustomAmortize(false)
+                        setAmortizeMonths(opt.value)
+                        if (noteFocused) restoreKeypad()
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    id="tx-amortize-custom"
+                    className={`rec-chip ${customAmortize ? 'active' : ''}`}
+                    onClick={() => {
+                      setCustomAmortize(true)
+                      if (amortizeMonths > 1) {
+                        setAmortizeInput(String(amortizeMonths))
+                      }
+                    }}
+                  >
+                    自定义
+                  </button>
+                  {customAmortize && (
+                    <label className="tx-amortize-custom-wrap">
+                      <input
+                        id="tx-amortize-custom-input"
+                        className="input num tx-amortize-input"
+                        type="number"
+                        inputMode="numeric"
+                        min={2}
+                        max={36}
+                        value={amortizeInput}
+                        onChange={(e) => setAmortizeInput(e.target.value)}
+                        aria-label="自定义分摊期数"
+                      />
+                      <span>期</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+            )}
 
             {previewUrl && (
               <div className="tx-photo-preview-bar">

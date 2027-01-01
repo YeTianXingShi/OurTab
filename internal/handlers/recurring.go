@@ -98,6 +98,11 @@ func normalizeRecurringRule(rule *models.RecurringRule, startYM string) {
 			rule.EndDate = ""
 		}
 	}
+	if rule.Type != "expense" || rule.AmortizeMonths < 1 {
+		rule.AmortizeMonths = 1
+	} else if rule.AmortizeMonths > MaxAmortizeMonths {
+		rule.AmortizeMonths = MaxAmortizeMonths
+	}
 }
 
 func recurringOccurrenceAt(rule models.RecurringRule, k int) (time.Time, bool) {
@@ -336,7 +341,7 @@ func (s *Server) HandleListRecurring(w http.ResponseWriter, r *http.Request) {
 		       c.name, c.icon, c.color, r.scope, r.day_of_month,
 		       COALESCE(r.frequency, 'month'), COALESCE(r.interval_value, 1),
 		       COALESCE(r.start_date, ''), COALESCE(r.end_date, ''), COALESCE(r.advance_days, 0),
-		       COALESCE(r.start_ym, ''), r.note, r.active, r.created_at
+		       COALESCE(r.amortize_months, 1), COALESCE(r.start_ym, ''), r.note, r.active, r.created_at
 		FROM recurring_rules r
 		JOIN categories c ON c.id = r.category_id
 		WHERE r.user_id = ?
@@ -358,7 +363,7 @@ func (s *Server) HandleListRecurring(w http.ResponseWriter, r *http.Request) {
 			&item.CategoryName, &item.CategoryIcon, &item.CategoryColor, &item.Scope,
 			&item.DayOfMonth, &item.Frequency, &item.Interval,
 			&item.StartDate, &item.EndDate, &item.AdvanceDays,
-			&startYM, &item.Note, &activeInt, &item.CreatedAt,
+			&item.AmortizeMonths, &startYM, &item.Note, &activeInt, &item.CreatedAt,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "解析周期规则失败")
 			return
@@ -435,31 +440,36 @@ func (s *Server) HandleListRecurring(w http.ResponseWriter, r *http.Request) {
 }
 
 type recurringPayload struct {
-	Title       string `json:"title"`
-	Type        string `json:"type"`
-	AmountCents int64  `json:"amountCents"`
-	CategoryID  string `json:"categoryId"`
-	Scope       string `json:"scope"`
-	Frequency   string `json:"frequency"`
-	Interval    int    `json:"interval"`
-	StartDate   string `json:"startDate"`
-	EndDate     string `json:"endDate"`
-	AdvanceDays int    `json:"advanceDays"`
-	DayOfMonth  int    `json:"dayOfMonth"`
-	Note        string `json:"note"`
-	Active      *bool  `json:"active"`
+	Title          string `json:"title"`
+	Type           string `json:"type"`
+	AmountCents    int64  `json:"amountCents"`
+	CategoryID     string `json:"categoryId"`
+	Scope          string `json:"scope"`
+	Frequency      string `json:"frequency"`
+	Interval       int    `json:"interval"`
+	StartDate      string `json:"startDate"`
+	EndDate        string `json:"endDate"`
+	AdvanceDays    int    `json:"advanceDays"`
+	AmortizeMonths int    `json:"amortizeMonths"`
+	DayOfMonth     int    `json:"dayOfMonth"`
+	Note           string `json:"note"`
+	Active         *bool  `json:"active"`
 }
 
-func validateRecurringPayload(req *recurringPayload, nowLocal time.Time) (freq string, interval int, startDate string, endDate string, advanceDays int, dayOfMonth int, errMsg string) {
+func validateRecurringPayload(req *recurringPayload, nowLocal time.Time) (freq string, interval int, startDate string, endDate string, advanceDays int, amortizeMonths int, dayOfMonth int, errMsg string) {
 	req.Title = strings.TrimSpace(req.Title)
 	if req.Title == "" || utf8.RuneCountInString(req.Title) > 32 {
-		return "", 0, "", "", 0, 0, "账单名称需在 1-32 字以内"
+		return "", 0, "", "", 0, 0, 0, "账单名称需在 1-32 字以内"
 	}
 	if req.Type != "expense" && req.Type != "income" {
-		return "", 0, "", "", 0, 0, "类型无效"
+		return "", 0, "", "", 0, 0, 0, "类型无效"
 	}
 	if req.AmountCents <= 0 || req.AmountCents > MaxAmountCents {
-		return "", 0, "", "", 0, 0, "金额需大于 0 且不超过 1 亿元"
+		return "", 0, "", "", 0, 0, 0, "金额需大于 0 且不超过 1 亿元"
+	}
+	amortizeMonths, errMsg = normalizeAmortizeMonths(req.Type, req.AmortizeMonths)
+	if errMsg != "" {
+		return "", 0, "", "", 0, 0, 0, errMsg
 	}
 	if req.Scope != "personal" && req.Scope != "shared" {
 		req.Scope = "personal"
@@ -472,7 +482,7 @@ func validateRecurringPayload(req *recurringPayload, nowLocal time.Time) (freq s
 	switch freq {
 	case recurringFreqDay, recurringFreqWeek, recurringFreqMonth, recurringFreqYear:
 	default:
-		return "", 0, "", "", 0, 0, "重复周期单位无效"
+		return "", 0, "", "", 0, 0, 0, "重复周期单位无效"
 	}
 
 	interval = req.Interval
@@ -491,28 +501,28 @@ func validateRecurringPayload(req *recurringPayload, nowLocal time.Time) (freq s
 		maxInterval = 10
 	}
 	if interval < 1 || interval > maxInterval {
-		return "", 0, "", "", 0, 0, fmt.Sprintf("重复间隔需在 1-%d 之间", maxInterval)
+		return "", 0, "", "", 0, 0, 0, fmt.Sprintf("重复间隔需在 1-%d 之间", maxInterval)
 	}
 
 	advanceDays = req.AdvanceDays
 	if advanceDays < 0 || advanceDays > recurringMaxAdvanceDays {
-		return "", 0, "", "", 0, 0, fmt.Sprintf("提前提醒天数需在 0-%d 天之间", recurringMaxAdvanceDays)
+		return "", 0, "", "", 0, 0, 0, fmt.Sprintf("提前提醒天数需在 0-%d 天之间", recurringMaxAdvanceDays)
 	}
 
 	startDate = strings.TrimSpace(req.StartDate)
 	if startDate != "" {
 		parsedStart, ok := parseCalendarDate(startDate)
 		if !ok || parsedStart.Year() < 2000 || parsedStart.Year() > 2100 {
-			return "", 0, "", "", 0, 0, "首次到期日格式必须为 YYYY-MM-DD"
+			return "", 0, "", "", 0, 0, 0, "首次到期日格式必须为 YYYY-MM-DD"
 		}
 		dayOfMonth = parsedStart.Day()
 	} else {
 		// Backward-compatible legacy payload with dayOfMonth only
 		if freq != recurringFreqMonth {
-			return "", 0, "", "", 0, 0, "请选择首次到期日"
+			return "", 0, "", "", 0, 0, 0, "请选择首次到期日"
 		}
 		if req.DayOfMonth < 1 || req.DayOfMonth > 31 {
-			return "", 0, "", "", 0, 0, "每月提醒日期需在 1-31 号之间"
+			return "", 0, "", "", 0, 0, 0, "每月提醒日期需在 1-31 号之间"
 		}
 		dayOfMonth = req.DayOfMonth
 		curMax := daysInMonth(nowLocal.Year(), nowLocal.Month())
@@ -532,14 +542,14 @@ func validateRecurringPayload(req *recurringPayload, nowLocal time.Time) (freq s
 	if endDate != "" {
 		parsedEnd, ok := parseCalendarDate(endDate)
 		if !ok || parsedEnd.Year() < 2000 || parsedEnd.Year() > 2100 {
-			return "", 0, "", "", 0, 0, "截止日期格式必须为 YYYY-MM-DD"
+			return "", 0, "", "", 0, 0, 0, "截止日期格式必须为 YYYY-MM-DD"
 		}
 		if endDate < startDate {
-			return "", 0, "", "", 0, 0, "截止日期不能早于首次到期日"
+			return "", 0, "", "", 0, 0, 0, "截止日期不能早于首次到期日"
 		}
 	}
 
-	return freq, interval, startDate, endDate, advanceDays, dayOfMonth, ""
+	return freq, interval, startDate, endDate, advanceDays, amortizeMonths, dayOfMonth, ""
 }
 
 func (s *Server) HandleCreateRecurring(w http.ResponseWriter, r *http.Request) {
@@ -551,7 +561,7 @@ func (s *Server) HandleCreateRecurring(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nowLocal := s.now()
-	freq, interval, startDate, endDate, advanceDays, dayOfMonth, errMsg := validateRecurringPayload(&req, nowLocal)
+	freq, interval, startDate, endDate, advanceDays, amortizeMonths, dayOfMonth, errMsg := validateRecurringPayload(&req, nowLocal)
 	if errMsg != "" {
 		writeError(w, http.StatusBadRequest, errMsg)
 		return
@@ -574,12 +584,12 @@ func (s *Server) HandleCreateRecurring(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Store.DB.Exec(`
 		INSERT INTO recurring_rules (
 			id, user_id, title, type, amount_cents, category_id, scope,
-			day_of_month, frequency, interval_value, start_date, end_date, advance_days,
+			day_of_month, frequency, interval_value, start_date, end_date, advance_days, amortize_months,
 			note, active, start_ym, created_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, myID, req.Title, req.Type, req.AmountCents, req.CategoryID, req.Scope,
-		dayOfMonth, freq, interval, startDate, endDate, advanceDays,
+		dayOfMonth, freq, interval, startDate, endDate, advanceDays, amortizeMonths,
 		strings.TrimSpace(req.Note), activeInt, startYM, nowUTC); err != nil {
 		writeError(w, http.StatusInternalServerError, "创建周期规则失败")
 		return
@@ -593,12 +603,13 @@ func (s *Server) HandleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
 	var ownerID, existingStartDate, existingEndDate, existingFreq string
-	var existingInterval, existingAdvance, existingDay int
+	var existingInterval, existingAdvance, existingAmortize, existingDay int
 	err := s.Store.DB.QueryRow(`
 		SELECT user_id, COALESCE(frequency, 'month'), COALESCE(interval_value, 1),
-		       COALESCE(start_date, ''), COALESCE(end_date, ''), COALESCE(advance_days, 0), day_of_month
+		       COALESCE(start_date, ''), COALESCE(end_date, ''), COALESCE(advance_days, 0),
+		       COALESCE(amortize_months, 1), day_of_month
 		FROM recurring_rules WHERE id = ?
-	`, id).Scan(&ownerID, &existingFreq, &existingInterval, &existingStartDate, &existingEndDate, &existingAdvance, &existingDay)
+	`, id).Scan(&ownerID, &existingFreq, &existingInterval, &existingStartDate, &existingEndDate, &existingAdvance, &existingAmortize, &existingDay)
 	if err == sql.ErrNoRows {
 		writeError(w, http.StatusNotFound, "周期规则不存在")
 		return
@@ -633,10 +644,13 @@ func (s *Server) HandleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
 		if req.AdvanceDays == 0 {
 			req.AdvanceDays = existingAdvance
 		}
+		if req.AmortizeMonths == 0 && req.Type == "expense" {
+			req.AmortizeMonths = existingAmortize
+		}
 	}
 
 	nowLocal := s.now()
-	freq, interval, startDate, endDate, advanceDays, dayOfMonth, errMsg := validateRecurringPayload(&req, nowLocal)
+	freq, interval, startDate, endDate, advanceDays, amortizeMonths, dayOfMonth, errMsg := validateRecurringPayload(&req, nowLocal)
 	if errMsg != "" {
 		writeError(w, http.StatusBadRequest, errMsg)
 		return
@@ -657,11 +671,11 @@ func (s *Server) HandleUpdateRecurring(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Store.DB.Exec(`
 		UPDATE recurring_rules
 		SET title = ?, type = ?, amount_cents = ?, category_id = ?, scope = ?,
-		    day_of_month = ?, frequency = ?, interval_value = ?, start_date = ?, end_date = ?, advance_days = ?,
+		    day_of_month = ?, frequency = ?, interval_value = ?, start_date = ?, end_date = ?, advance_days = ?, amortize_months = ?,
 		    start_ym = ?, note = ?, active = ?
 		WHERE id = ? AND user_id = ?
 	`, req.Title, req.Type, req.AmountCents, req.CategoryID, req.Scope,
-		dayOfMonth, freq, interval, startDate, endDate, advanceDays,
+		dayOfMonth, freq, interval, startDate, endDate, advanceDays, amortizeMonths,
 		startYM, strings.TrimSpace(req.Note), activeInt, id, myID); err != nil {
 		writeError(w, http.StatusInternalServerError, "更新周期规则失败")
 		return
@@ -702,7 +716,7 @@ func (s *Server) HandleListPendingRecurring(w http.ResponseWriter, r *http.Reque
 		       c.name, c.icon, c.color, r.scope, r.day_of_month,
 		       COALESCE(r.frequency, 'month'), COALESCE(r.interval_value, 1),
 		       COALESCE(r.start_date, ''), COALESCE(r.end_date, ''), COALESCE(r.advance_days, 0),
-		       COALESCE(r.start_ym, ''), r.note, r.active, r.created_at
+		       COALESCE(r.amortize_months, 1), COALESCE(r.start_ym, ''), r.note, r.active, r.created_at
 		FROM recurring_rules r
 		JOIN categories c ON c.id = r.category_id
 		WHERE r.user_id = ? AND r.active = 1
@@ -724,7 +738,7 @@ func (s *Server) HandleListPendingRecurring(w http.ResponseWriter, r *http.Reque
 			&rule.CategoryName, &rule.CategoryIcon, &rule.CategoryColor, &rule.Scope,
 			&rule.DayOfMonth, &rule.Frequency, &rule.Interval,
 			&rule.StartDate, &rule.EndDate, &rule.AdvanceDays,
-			&startYM, &rule.Note, &activeInt, &rule.CreatedAt,
+			&rule.AmortizeMonths, &startYM, &rule.Note, &activeInt, &rule.CreatedAt,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "解析待确认账单失败")
 			return
@@ -815,12 +829,13 @@ func resolveOccurrenceKey(ruleDayOfMonth int, dueDate, periodYM string, nowLocal
 }
 
 type confirmRecurringRequest struct {
-	DueDate     string  `json:"dueDate"`
-	PeriodYM    string  `json:"periodYm"`
-	AmountCents *int64  `json:"amountCents"`
-	OccurredOn  string  `json:"occurredOn"`
-	Note        *string `json:"note"`
-	Scope       string  `json:"scope"`
+	DueDate        string  `json:"dueDate"`
+	PeriodYM       string  `json:"periodYm"`
+	AmountCents    *int64  `json:"amountCents"`
+	OccurredOn     string  `json:"occurredOn"`
+	Note           *string `json:"note"`
+	Scope          string  `json:"scope"`
+	AmortizeMonths *int    `json:"amortizeMonths"`
 }
 
 func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) {
@@ -840,11 +855,11 @@ func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) 
 	var rule models.RecurringRule
 	var activeInt int
 	err = tx.QueryRow(`
-		SELECT id, user_id, title, type, amount_cents, category_id, scope, day_of_month, note, active
+		SELECT id, user_id, title, type, amount_cents, category_id, scope, day_of_month, COALESCE(amortize_months, 1), note, active
 		FROM recurring_rules WHERE id = ? AND user_id = ?
 	`, ruleID, myID).Scan(
 		&rule.ID, &rule.UserID, &rule.Title, &rule.Type, &rule.AmountCents,
-		&rule.CategoryID, &rule.Scope, &rule.DayOfMonth, &rule.Note, &activeInt,
+		&rule.CategoryID, &rule.Scope, &rule.DayOfMonth, &rule.AmortizeMonths, &rule.Note, &activeInt,
 	)
 	if err == sql.ErrNoRows {
 		writeError(w, http.StatusNotFound, "周期规则不存在")
@@ -886,6 +901,18 @@ func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) 
 		}
 		amount = *req.AmountCents
 	}
+	amortizeMonths := rule.AmortizeMonths
+	if rule.Type != "expense" || amortizeMonths < 1 {
+		amortizeMonths = 1
+	}
+	if req.AmortizeMonths != nil {
+		normalized, errMsg := normalizeAmortizeMonths(rule.Type, *req.AmortizeMonths)
+		if errMsg != "" {
+			writeError(w, http.StatusBadRequest, errMsg)
+			return
+		}
+		amortizeMonths = normalized
+	}
 	scope := rule.Scope
 	if req.Scope == "personal" || req.Scope == "shared" {
 		scope = req.Scope
@@ -906,9 +933,9 @@ func (s *Server) HandleConfirmRecurring(w http.ResponseWriter, r *http.Request) 
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	if _, err := tx.Exec(`
-		INSERT INTO transactions (id, user_id, type, amount_cents, category_id, scope, occurred_on, note, image_path, recurring_rule_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
-	`, txID, myID, rule.Type, amount, rule.CategoryID, scope, occurredOn, note, rule.ID, now, now); err != nil {
+		INSERT INTO transactions (id, user_id, type, amount_cents, category_id, scope, occurred_on, note, image_path, recurring_rule_id, amortize_months, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+	`, txID, myID, rule.Type, amount, rule.CategoryID, scope, occurredOn, note, rule.ID, amortizeMonths, now, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "生成入账记录失败")
 		return
 	}

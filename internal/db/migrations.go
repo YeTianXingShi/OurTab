@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS transactions (
 	note TEXT NOT NULL DEFAULT '',
 	image_path TEXT NOT NULL DEFAULT '',
 	recurring_rule_id TEXT REFERENCES recurring_rules(id) ON DELETE SET NULL,
+	amortize_months INTEGER NOT NULL DEFAULT 1,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -108,6 +109,7 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
 	start_date TEXT NOT NULL DEFAULT '',
 	end_date TEXT NOT NULL DEFAULT '',
 	advance_days INTEGER NOT NULL DEFAULT 0,
+	amortize_months INTEGER NOT NULL DEFAULT 1,
 	note TEXT NOT NULL DEFAULT '',
 	active INTEGER NOT NULL DEFAULT 1,
 	start_ym TEXT NOT NULL DEFAULT '',
@@ -222,6 +224,15 @@ func (s *Store) migrate() error {
 	}
 	if err := s.ensureColumn("recurring_rules", "advance_days", `ALTER TABLE recurring_rules ADD COLUMN advance_days INTEGER NOT NULL DEFAULT 0`); err != nil {
 		return err
+	}
+	if err := s.ensureColumn("recurring_rules", "amortize_months", `ALTER TABLE recurring_rules ADD COLUMN amortize_months INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("transactions", "amortize_months", `ALTER TABLE transactions ADD COLUMN amortize_months INTEGER NOT NULL DEFAULT 1`); err != nil {
+		return err
+	}
+	if _, err := s.DB.Exec(`CREATE INDEX IF NOT EXISTS idx_tx_amortize ON transactions(user_id, occurred_on) WHERE amortize_months > 1`); err != nil {
+		return fmt.Errorf("create idx_tx_amortize: %w", err)
 	}
 
 	if err := s.backfillRecurringData(); err != nil {

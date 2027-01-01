@@ -37,6 +37,7 @@ type Transaction struct {
 	Note            string  `json:"note"`
 	ImagePath       string  `json:"imagePath"`
 	RecurringRuleID *string `json:"recurringRuleId,omitempty"`
+	AmortizeMonths  int     `json:"amortizeMonths"`
 	CreatedAt       string  `json:"createdAt"`
 	UpdatedAt       string  `json:"updatedAt"`
 }
@@ -51,19 +52,28 @@ type CategoryBudgetItem struct {
 	RemainCents   int64  `json:"remainCents"`
 }
 
+type AmortizedBudgetItem struct {
+	Transaction      Transaction `json:"transaction"`
+	PeriodIndex      int         `json:"periodIndex"`      // 1..AmortizeMonths
+	AmortizeMonths   int         `json:"amortizeMonths"`   // >= 2
+	PeriodAmountCents int64      `json:"periodAmountCents"`
+}
+
 type BudgetSummary struct {
-	ViewScope           string               `json:"viewScope"` // "mine" | "partner" | "both"
-	CycleStart          string               `json:"cycleStart"`
-	CycleEnd            string               `json:"cycleEnd"`
-	CycleStartDay       int                  `json:"cycleStartDay"`
-	DaysTotal           int                  `json:"daysTotal"`
-	DaysLeft            int                  `json:"daysLeft"`
-	TotalBudgetCents    int64                `json:"totalBudgetCents"`
-	TotalSpentCents     int64                `json:"totalSpentCents"`
-	TotalIncomeCents    int64                `json:"totalIncomeCents"`
-	RemainingCents      int64                `json:"remainingCents"`
-	DailyAvailableCents int64                `json:"dailyAvailableCents"`
-	CategoryBudgets     []CategoryBudgetItem `json:"categoryBudgets"`
+	ViewScope           string                `json:"viewScope"` // "mine" | "partner" | "both"
+	CycleStart          string                `json:"cycleStart"`
+	CycleEnd            string                `json:"cycleEnd"`
+	CycleStartDay       int                   `json:"cycleStartDay"`
+	DaysTotal           int                   `json:"daysTotal"`
+	DaysLeft            int                   `json:"daysLeft"`
+	TotalBudgetCents    int64                 `json:"totalBudgetCents"`
+	TotalSpentCents     int64                 `json:"totalSpentCents"`
+	AmortizedSpentCents int64                 `json:"amortizedSpentCents"`
+	TotalIncomeCents    int64                 `json:"totalIncomeCents"`
+	RemainingCents      int64                 `json:"remainingCents"`
+	DailyAvailableCents int64                 `json:"dailyAvailableCents"`
+	CategoryBudgets     []CategoryBudgetItem  `json:"categoryBudgets"`
+	AmortizedItems      []AmortizedBudgetItem `json:"amortizedItems"`
 }
 
 type BudgetHistoryItem struct {
@@ -95,27 +105,28 @@ type BudgetHistoryResponse struct {
 }
 
 type RecurringRule struct {
-	ID            string `json:"id"`
-	UserID        string `json:"userId"`
-	Title         string `json:"title"`
-	Type          string `json:"type"` // "expense" | "income"
-	AmountCents   int64  `json:"amountCents"`
-	CategoryID    string `json:"categoryId"`
-	CategoryName  string `json:"categoryName,omitempty"`
-	CategoryIcon  string `json:"categoryIcon,omitempty"`
-	CategoryColor string `json:"categoryColor,omitempty"`
-	Scope         string `json:"scope"`       // "personal" | "shared"
-	Frequency     string `json:"frequency"`   // "day" | "week" | "month" | "year"
-	Interval      int    `json:"interval"`    // >= 1
-	StartDate     string `json:"startDate"`   // YYYY-MM-DD
-	EndDate       string `json:"endDate"`     // "" or YYYY-MM-DD
-	AdvanceDays   int    `json:"advanceDays"` // 0..30
-	DayOfMonth    int    `json:"dayOfMonth"`  // anchor day of month (1..31)
-	Note          string `json:"note"`
-	Active        bool   `json:"active"`
-	NextDueDate   string `json:"nextDueDate,omitempty"` // YYYY-MM-DD, empty if ended
-	Ended         bool   `json:"ended"`
-	CreatedAt     string `json:"createdAt"`
+	ID             string `json:"id"`
+	UserID         string `json:"userId"`
+	Title          string `json:"title"`
+	Type           string `json:"type"` // "expense" | "income"
+	AmountCents    int64  `json:"amountCents"`
+	CategoryID     string `json:"categoryId"`
+	CategoryName   string `json:"categoryName,omitempty"`
+	CategoryIcon   string `json:"categoryIcon,omitempty"`
+	CategoryColor  string `json:"categoryColor,omitempty"`
+	Scope          string `json:"scope"`          // "personal" | "shared"
+	Frequency      string `json:"frequency"`      // "day" | "week" | "month" | "year"
+	Interval       int    `json:"interval"`       // >= 1
+	StartDate      string `json:"startDate"`      // YYYY-MM-DD
+	EndDate        string `json:"endDate"`        // "" or YYYY-MM-DD
+	AdvanceDays    int    `json:"advanceDays"`    // 0..30
+	AmortizeMonths int    `json:"amortizeMonths"` // 1..36 (1 = no amortization)
+	DayOfMonth     int    `json:"dayOfMonth"`     // anchor day of month (1..31)
+	Note           string `json:"note"`
+	Active         bool   `json:"active"`
+	NextDueDate    string `json:"nextDueDate,omitempty"` // YYYY-MM-DD, empty if ended
+	Ended          bool   `json:"ended"`
+	CreatedAt      string `json:"createdAt"`
 }
 
 type PendingRecurringItem struct {

@@ -6,6 +6,7 @@ import { CategoryIcon } from '../lib/icons'
 interface Props {
   summary: BudgetSummary | null
   offlineExpenseDeltaCents?: number
+  offlineAmortizedDeltaCents?: number
   onManageBudget: () => void
   canEdit: boolean
 }
@@ -13,6 +14,7 @@ interface Props {
 export function BudgetCard({
   summary,
   offlineExpenseDeltaCents = 0,
+  offlineAmortizedDeltaCents = 0,
   onManageBudget,
   canEdit,
 }: Props) {
@@ -25,6 +27,7 @@ export function BudgetCard({
   }
 
   const spent = summary.totalSpentCents + offlineExpenseDeltaCents
+  const amortizedSpent = (summary.amortizedSpentCents || 0) + offlineAmortizedDeltaCents
   const total = summary.totalBudgetCents
   const remaining = total - spent
   const hasBudget = total > 0
@@ -87,6 +90,9 @@ export function BudgetCard({
         <div>
           <div className="budget-stat-label">本周期支出</div>
           <div className="budget-stat-val num">{formatMoney(spent)}</div>
+          {amortizedSpent > 0 && (
+            <div className="budget-stat-sub num">含分摊 {formatMoney(amortizedSpent)}</div>
+          )}
         </div>
         <div>
           <div className="budget-stat-label">本周期收入</div>

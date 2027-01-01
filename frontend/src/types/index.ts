@@ -46,6 +46,7 @@ export interface Transaction {
   note: string
   imagePath: string
   recurringRuleId?: string | null
+  amortizeMonths?: number
   createdAt: string
   updatedAt: string
   // Client-only optimistic flag for offline queue items
@@ -63,6 +64,13 @@ export interface CategoryBudgetItem {
   remainCents: number
 }
 
+export interface AmortizedBudgetItem {
+  transaction: Transaction
+  periodIndex: number
+  amortizeMonths: number
+  periodAmountCents: number
+}
+
 export interface BudgetSummary {
   viewScope: ViewScope
   cycleStart: string
@@ -72,10 +80,12 @@ export interface BudgetSummary {
   daysLeft: number
   totalBudgetCents: number
   totalSpentCents: number
+  amortizedSpentCents: number
   totalIncomeCents: number
   remainingCents: number
   dailyAvailableCents: number
   categoryBudgets: CategoryBudgetItem[]
+  amortizedItems: AmortizedBudgetItem[]
 }
 
 export interface BudgetHistoryItem {
@@ -125,6 +135,7 @@ export interface RecurringRule {
   startDate: string
   endDate: string
   advanceDays: number
+  amortizeMonths?: number
   dayOfMonth: number
   note: string
   active: boolean
