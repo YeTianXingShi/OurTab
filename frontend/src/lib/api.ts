@@ -6,8 +6,10 @@ import type {
   Category,
   PendingRecurringItem,
   RecurringRule,
+  RecurringTxType,
   StatsResponse,
   Transaction,
+  TxFilterType,
   TxScope,
   TxType,
   UpdateStatus,
@@ -116,7 +118,7 @@ export const api = {
       view: ViewScope
       startDate?: string
       endDate?: string
-      type?: TxType | ''
+      type?: TxFilterType | ''
       scope?: TxScope | ''
       categoryId?: string
       q?: string
@@ -203,7 +205,7 @@ export const api = {
   listRecurring: () => request<{ rules: RecurringRule[] }>('/api/recurring'),
   createRecurring: (body: {
     title: string
-    type: TxType
+    type: RecurringTxType
     amountCents: number
     categoryId: string
     scope: TxScope
@@ -220,7 +222,7 @@ export const api = {
     id: string,
     body: {
       title: string
-      type: TxType
+      type: RecurringTxType
       amountCents: number
       categoryId: string
       scope: TxScope

@@ -123,9 +123,10 @@ export function TrendChart({
     setActiveIdx(null)
   }, [points, period])
 
+  const hasSideCost = points.some((p) => (p.sideCostCents || 0) > 0)
   const maxVal = Math.max(
     100,
-    ...points.map((p) => Math.max(p.expenseCents, p.incomeCents)),
+    ...points.map((p) => Math.max(p.expenseCents, p.incomeCents, p.sideCostCents || 0)),
   )
   const svgW = 600
   const padLeft = 42
@@ -150,13 +151,18 @@ export function TrendChart({
       {activePoint && (
         <div className="chart-readout num">
           <strong style={{ color: 'var(--text)' }}>{activeLabel}</strong>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <span style={{ color: 'var(--primary)', fontWeight: 600 }}>
               支 {formatMoney(activePoint.expenseCents)}
             </span>
             <span style={{ color: 'var(--income)', fontWeight: 600 }}>
               收 {formatMoney(activePoint.incomeCents)}
             </span>
+            {(activePoint.sideCostCents || 0) > 0 && (
+              <span style={{ color: 'var(--warning)', fontWeight: 600 }}>
+                本 {formatMoney(activePoint.sideCostCents || 0)}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -193,14 +199,20 @@ export function TrendChart({
           {points.map((pt, idx) => {
             const xLeft = padLeft + idx * slotW
             const xCenter = xLeft + slotW / 2
-            const barW = period === 'year' ? 13 : 6
+            const barW = hasSideCost ? (period === 'year' ? 10 : 4.5) : period === 'year' ? 13 : 6
             const expH = (pt.expenseCents / maxVal) * chartH
             const incH = (pt.incomeCents / maxVal) * chartH
+            const costCents = pt.sideCostCents || 0
+            const costH = (costCents / maxVal) * chartH
             const showLabel =
               period === 'year' || idx === 0 || idx === points.length - 1 || (idx + 1) % 5 === 0
             const shortLabel = period === 'year' ? `${Number(pt.label.slice(5))}月` : `${Number(pt.label.slice(8))}`
             const isSelected = activeIdx === idx
             const dimmed = activeIdx !== null && !isSelected
+
+            const expX = hasSideCost ? xCenter - barW * 1.5 - 1 : xCenter - barW - 1
+            const incX = hasSideCost ? xCenter - barW / 2 : xCenter + 1
+            const costX = xCenter + barW / 2 + 1
 
             return (
               <g
@@ -220,7 +232,7 @@ export function TrendChart({
                 )}
                 {pt.expenseCents > 0 && (
                   <rect
-                    x={xCenter - barW - 1}
+                    x={expX}
                     y={padTop + chartH - expH}
                     width={barW}
                     height={Math.max(expH, 2)}
@@ -231,12 +243,23 @@ export function TrendChart({
                 )}
                 {pt.incomeCents > 0 && (
                   <rect
-                    x={xCenter + 1}
+                    x={incX}
                     y={padTop + chartH - incH}
                     width={barW}
                     height={Math.max(incH, 2)}
                     rx={3}
                     fill="var(--income)"
+                    opacity={dimmed ? 0.35 : 1}
+                  />
+                )}
+                {costCents > 0 && (
+                  <rect
+                    x={costX}
+                    y={padTop + chartH - costH}
+                    width={barW}
+                    height={Math.max(costH, 2)}
+                    rx={3}
+                    fill="var(--warning)"
                     opacity={dimmed ? 0.35 : 1}
                   />
                 )}

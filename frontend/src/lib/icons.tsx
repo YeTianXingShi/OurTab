@@ -24,6 +24,8 @@ import {
   Car,
   Baby,
   Receipt,
+  Package,
+  HardDrives,
   type IconProps,
 } from '@phosphor-icons/react'
 
@@ -52,6 +54,8 @@ const ICON_MAP: Record<string, React.ComponentType<IconProps>> = {
   car: Car,
   baby: Baby,
   receipt: Receipt,
+  package: Package,
+  'hard-drives': HardDrives,
 }
 
 export const AVATAR_OPTIONS = ['🍑', '🥑', '🍊', '🍓', '🐻', '🐱', '🐶', '🦊', '🐰', '🐼', '🌻', '🌙']

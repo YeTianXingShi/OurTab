@@ -227,15 +227,16 @@ export function HomePage() {
   }, [budget, pendingOffline, viewScope, user])
 
   const grouped = useMemo(() => {
-    const map = new Map<string, { date: string; expense: number; income: number; items: Transaction[] }>()
+    const map = new Map<string, { date: string; expense: number; income: number; sideCost: number; items: Transaction[] }>()
     for (const tx of mergedTransactions) {
       let g = map.get(tx.occurredOn)
       if (!g) {
-        g = { date: tx.occurredOn, expense: 0, income: 0, items: [] }
+        g = { date: tx.occurredOn, expense: 0, income: 0, sideCost: 0, items: [] }
         map.set(tx.occurredOn, g)
       }
       g.items.push(tx)
       if (tx.type === 'expense') g.expense += tx.amountCents
+      else if (tx.type === 'side_cost') g.sideCost += tx.amountCents
       else g.income += tx.amountCents
     }
     return Array.from(map.values())
@@ -366,9 +367,10 @@ export function HomePage() {
           <div className="filter-group" role="group" aria-label="收支类型筛选">
             {(
               [
-                { value: '', label: '收支' },
+                { value: '', label: '全部' },
                 { value: 'expense', label: '支出' },
                 { value: 'income', label: '收入' },
+                { value: 'side_cost', label: '兼职成本' },
               ] as const
             ).map((opt) => (
               <button
@@ -423,6 +425,7 @@ export function HomePage() {
                 <span className="num" style={{ display: 'flex', gap: 10 }}>
                   {g.expense > 0 && <span>支 {formatMoney(g.expense)}</span>}
                   {g.income > 0 && <span style={{ color: 'var(--income)' }}>收 {formatMoney(g.income)}</span>}
+                  {g.sideCost > 0 && <span style={{ color: 'var(--warning)' }}>本 {formatMoney(g.sideCost)}</span>}
                 </span>
               </div>
               <div className="tx-group-card">

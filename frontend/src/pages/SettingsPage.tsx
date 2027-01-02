@@ -26,7 +26,7 @@ import {
   type IconProps,
 } from '@phosphor-icons/react'
 import { api } from '../lib/api'
-import type { RecurringFrequency, RecurringRule, TxScope, TxType } from '../types'
+import type { RecurringFrequency, RecurringRule, RecurringTxType, TxScope } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { useApp, type ThemeMode } from '../context/AppContext'
 import { formatMoney, todayISO } from '../lib/format'
@@ -73,7 +73,7 @@ export function SettingsPage() {
   const [recFormOpen, setRecFormOpen] = useState(false)
   const [editingRule, setEditingRule] = useState<RecurringRule | null>(null)
   const [recTitle, setRecTitle] = useState('')
-  const [recType, setRecType] = useState<TxType>('expense')
+  const [recType, setRecType] = useState<RecurringTxType>('expense')
   const [recYuan, setRecYuan] = useState('')
   const [recCatId, setRecCatId] = useState('')
   const [recScope, setRecScope] = useState<TxScope>('personal')
@@ -96,6 +96,10 @@ export function SettingsPage() {
   )
   const incomeCategories = useMemo(
     () => categories.filter((c) => c.type === 'income'),
+    [categories],
+  )
+  const sideCostCategories = useMemo(
+    () => categories.filter((c) => c.type === 'side_cost' && !c.isArchived),
     [categories],
   )
   const recAvailableCats = useMemo(
@@ -1255,7 +1259,7 @@ export function SettingsPage() {
             <LockSimple size={17} weight="duotone" style={{ color: 'var(--primary)' }} aria-hidden="true" />
             <span className="section-title" style={{ fontSize: 15 }}>系统预制分类</span>
             <span className="section-subtitle num">
-              支出 {expenseCategories.length} · 收入 {incomeCategories.length}
+              支出 {expenseCategories.length} · 收入 {incomeCategories.length} · 兼职成本 {sideCostCategories.length}
             </span>
           </span>
           <span className="amortized-collapse-chevron">
@@ -1283,7 +1287,7 @@ export function SettingsPage() {
             <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
               收入分类
             </div>
-            <div className="preset-cat-grid">
+            <div className="preset-cat-grid" style={{ marginBottom: sideCostCategories.length > 0 ? 14 : 0 }}>
               {incomeCategories.map((c) => (
                 <div key={c.id} className="preset-cat-chip">
                   <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
@@ -1293,6 +1297,24 @@ export function SettingsPage() {
                 </div>
               ))}
             </div>
+
+            {sideCostCategories.length > 0 && (
+              <>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
+                  兼职成本
+                </div>
+                <div className="preset-cat-grid">
+                  {sideCostCategories.map((c) => (
+                    <div key={c.id} className="preset-cat-chip">
+                      <div className="cat-badge" style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: `${c.color}20` }}>
+                        <CategoryIcon name={c.icon} size={17} color={c.color} />
+                      </div>
+                      <span className="preset-cat-name">{c.name}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
       </section>

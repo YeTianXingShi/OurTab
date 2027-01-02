@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,8 +12,9 @@ import (
 	"github.com/YeTianXingShi/OurTab/internal/models"
 )
 
-// HandleStats returns monthly or yearly statistics (expense/income totals, savings rate,
-// expense category breakdown, 3-income breakdown, and trend series).
+// HandleStats returns monthly or yearly statistics (living expense totals, net income totals,
+// savings rate, expense category breakdown, 3-income breakdown with side-business net profit,
+// side-business period/cumulative breakdown, and trend series).
 // By design, it NEVER computes or compares "who spent more on shared expenses".
 func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 	myID := auth.UserIDFromContext(r.Context())
@@ -83,15 +85,15 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	placeholders := make([]string, len(userIDs))
-	baseArgs := make([]any, 0, len(userIDs)+2)
+	userArgs := make([]any, 0, len(userIDs))
 	for i, uid := range userIDs {
 		placeholders[i] = "?"
-		baseArgs = append(baseArgs, uid)
+		userArgs = append(userArgs, uid)
 	}
 	userClause := fmt.Sprintf("t.user_id IN (%s)", strings.Join(placeholders, ","))
-	baseArgs = append(baseArgs, startDate, endDate)
+	baseArgs := append(append([]any{}, userArgs...), startDate, endDate)
 
-	// 1. Category Breakdown (expense & income) — also derives totalExpense & totalIncome in one scan
+	// 1. Category Breakdown (expense, income, side_cost)
 	rows, err := s.Store.DB.Query(fmt.Sprintf(`
 		SELECT t.type, t.category_id, c.name, c.icon, c.color, SUM(t.amount_cents) AS total_cents, COUNT(*) AS cnt
 		FROM transactions t
@@ -106,6 +108,11 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
+	sidePeriod := models.SideBusinessPeriodSummary{
+		CostBreakdown: make([]models.CategoryBreakdown, 0),
+	}
+	var sideIncomeCat *models.CategoryBreakdown
+
 	for rows.Next() {
 		var txType string
 		var b models.CategoryBreakdown
@@ -113,17 +120,58 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "读取分类统计失败")
 			return
 		}
-		if txType == "expense" {
+		switch txType {
+		case "expense":
 			resp.TotalExpense += b.AmountCents
 			resp.ExpenseBreakdown = append(resp.ExpenseBreakdown, b)
-		} else {
-			resp.TotalIncome += b.AmountCents
-			resp.IncomeBreakdown = append(resp.IncomeBreakdown, b)
+		case "income":
+			if b.CategoryID == "inc_side" {
+				sidePeriod.GrossIncomeCents += b.AmountCents
+				sidePeriod.IncomeCount += b.Count
+				cp := b
+				sideIncomeCat = &cp
+			} else {
+				resp.TotalIncome += b.AmountCents
+				resp.IncomeBreakdown = append(resp.IncomeBreakdown, b)
+			}
+		case "side_cost":
+			sidePeriod.TotalCostCents += b.AmountCents
+			sidePeriod.CostCount += b.Count
+			sidePeriod.CostBreakdown = append(sidePeriod.CostBreakdown, b)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		writeError(w, http.StatusInternalServerError, "遍历分类统计失败")
 		return
+	}
+
+	sidePeriod.NetProfitCents = sidePeriod.GrossIncomeCents - sidePeriod.TotalCostCents
+	if sidePeriod.TotalCostCents > 0 {
+		for i := range sidePeriod.CostBreakdown {
+			sidePeriod.CostBreakdown[i].Percent = math.Round(float64(sidePeriod.CostBreakdown[i].AmountCents)/float64(sidePeriod.TotalCostCents)*1000) / 10
+		}
+	}
+
+	// Fold side-business net profit (can be negative) into inc_side in IncomeBreakdown & TotalIncome
+	if sidePeriod.IncomeCount > 0 || sidePeriod.CostCount > 0 {
+		if sideIncomeCat == nil {
+			var cat models.CategoryBreakdown
+			cat.CategoryID = "inc_side"
+			cat.CategoryName = "兼职收入"
+			cat.CategoryIcon = "sparkles"
+			cat.CategoryColor = "#C8943E"
+			_ = s.Store.DB.QueryRow(`SELECT name, icon, color FROM categories WHERE id = 'inc_side'`).Scan(
+				&cat.CategoryName, &cat.CategoryIcon, &cat.CategoryColor,
+			)
+			sideIncomeCat = &cat
+		}
+		sideIncomeCat.AmountCents = sidePeriod.NetProfitCents
+		sideIncomeCat.Count = sidePeriod.IncomeCount + sidePeriod.CostCount
+		resp.TotalIncome += sidePeriod.NetProfitCents
+		resp.IncomeBreakdown = append(resp.IncomeBreakdown, *sideIncomeCat)
+		sort.SliceStable(resp.IncomeBreakdown, func(i, j int) bool {
+			return resp.IncomeBreakdown[i].AmountCents > resp.IncomeBreakdown[j].AmountCents
+		})
 	}
 
 	resp.NetSavings = resp.TotalIncome - resp.TotalExpense
@@ -135,13 +183,74 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 			resp.ExpenseBreakdown[i].Percent = math.Round(float64(resp.ExpenseBreakdown[i].AmountCents)/float64(resp.TotalExpense)*1000) / 10
 		}
 	}
-	if resp.TotalIncome > 0 {
+	var positiveIncomeSum int64
+	for _, item := range resp.IncomeBreakdown {
+		if item.AmountCents > 0 {
+			positiveIncomeSum += item.AmountCents
+		}
+	}
+	if positiveIncomeSum > 0 {
 		for i := range resp.IncomeBreakdown {
-			resp.IncomeBreakdown[i].Percent = math.Round(float64(resp.IncomeBreakdown[i].AmountCents)/float64(resp.TotalIncome)*1000) / 10
+			if resp.IncomeBreakdown[i].AmountCents > 0 {
+				resp.IncomeBreakdown[i].Percent = math.Round(float64(resp.IncomeBreakdown[i].AmountCents)/float64(positiveIncomeSum)*1000) / 10
+			} else {
+				resp.IncomeBreakdown[i].Percent = 0
+			}
 		}
 	}
 
-	// 2. Trends (daily for month view, monthly for year view)
+	// 2. All-time cumulative side-business summary for payback & total P&L tracking
+	cumRows, err := s.Store.DB.Query(fmt.Sprintf(`
+		SELECT t.type, t.category_id, c.name, c.icon, c.color, SUM(t.amount_cents) AS total_cents, COUNT(*) AS cnt
+		FROM transactions t
+		JOIN categories c ON c.id = t.category_id
+		WHERE %s AND (t.type = 'side_cost' OR (t.type = 'income' AND t.category_id = 'inc_side'))
+		GROUP BY t.type, t.category_id
+		ORDER BY total_cents DESC
+	`, userClause), userArgs...)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "统计兼职累计盈亏失败")
+		return
+	}
+	defer cumRows.Close()
+
+	sideCumulative := models.SideBusinessPeriodSummary{
+		CostBreakdown: make([]models.CategoryBreakdown, 0),
+	}
+	for cumRows.Next() {
+		var txType string
+		var b models.CategoryBreakdown
+		if err := cumRows.Scan(&txType, &b.CategoryID, &b.CategoryName, &b.CategoryIcon, &b.CategoryColor, &b.AmountCents, &b.Count); err != nil {
+			writeError(w, http.StatusInternalServerError, "读取兼职累计统计失败")
+			return
+		}
+		if txType == "income" {
+			sideCumulative.GrossIncomeCents += b.AmountCents
+			sideCumulative.IncomeCount += b.Count
+		} else if txType == "side_cost" {
+			sideCumulative.TotalCostCents += b.AmountCents
+			sideCumulative.CostCount += b.Count
+			sideCumulative.CostBreakdown = append(sideCumulative.CostBreakdown, b)
+		}
+	}
+	if err := cumRows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "遍历兼职累计统计失败")
+		return
+	}
+	sideCumulative.NetProfitCents = sideCumulative.GrossIncomeCents - sideCumulative.TotalCostCents
+	if sideCumulative.TotalCostCents > 0 {
+		for i := range sideCumulative.CostBreakdown {
+			sideCumulative.CostBreakdown[i].Percent = math.Round(float64(sideCumulative.CostBreakdown[i].AmountCents)/float64(sideCumulative.TotalCostCents)*1000) / 10
+		}
+	}
+	hasSideData := sideCumulative.IncomeCount > 0 || sideCumulative.CostCount > 0
+	resp.SideBusiness = &models.SideBusinessSummary{
+		Period:     sidePeriod,
+		Cumulative: sideCumulative,
+		HasAnyData: hasSideData,
+	}
+
+	// 3. Trends (daily for month view, monthly for year view)
 	bucketExpr := "t.occurred_on"
 	if period == "year" {
 		bucketExpr = "substr(t.occurred_on, 1, 7)"
@@ -149,7 +258,8 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 	trendRows, err := s.Store.DB.Query(fmt.Sprintf(`
 		SELECT %s AS bucket,
 		       COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount_cents ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_cents ELSE 0 END), 0)
+		       COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_cents ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN t.type = 'side_cost' THEN t.amount_cents ELSE 0 END), 0)
 		FROM transactions t
 		WHERE %s AND t.occurred_on >= ? AND t.occurred_on <= ?
 		GROUP BY bucket
@@ -163,7 +273,7 @@ func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
 	trendMap := make(map[string]models.TrendPoint)
 	for trendRows.Next() {
 		var pt models.TrendPoint
-		if err := trendRows.Scan(&pt.Label, &pt.ExpenseCents, &pt.IncomeCents); err != nil {
+		if err := trendRows.Scan(&pt.Label, &pt.ExpenseCents, &pt.IncomeCents, &pt.SideCostCents); err != nil {
 			writeError(w, http.StatusInternalServerError, "读取趋势数据失败")
 			return
 		}
@@ -224,6 +334,7 @@ func (s *Server) HandleCalendar(w http.ResponseWriter, r *http.Request) {
 		SELECT occurred_on,
 		       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN type = 'side_cost' THEN amount_cents ELSE 0 END), 0),
 		       COUNT(*)
 		FROM transactions
 		WHERE user_id IN (%s) AND occurred_on >= ? AND occurred_on <= ?
@@ -238,7 +349,7 @@ func (s *Server) HandleCalendar(w http.ResponseWriter, r *http.Request) {
 
 	for rows.Next() {
 		var d models.CalendarDaySummary
-		if err := rows.Scan(&d.Date, &d.ExpenseCents, &d.IncomeCents, &d.Count); err != nil {
+		if err := rows.Scan(&d.Date, &d.ExpenseCents, &d.IncomeCents, &d.SideCostCents, &d.Count); err != nil {
 			writeError(w, http.StatusInternalServerError, "解析日历数据失败")
 			return
 		}

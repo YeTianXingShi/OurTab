@@ -101,9 +101,12 @@ func (s *Server) HandleListTransactions(w http.ResponseWriter, r *http.Request) 
 		where = append(where, "t.occurred_on <= ?")
 		args = append(args, endDate)
 	}
-	if txType := strings.TrimSpace(q.Get("type")); txType == "expense" || txType == "income" {
+	switch txType := strings.TrimSpace(q.Get("type")); txType {
+	case "expense", "income", "side_cost":
 		where = append(where, "t.type = ?")
 		args = append(args, txType)
+	case "side_business":
+		where = append(where, "(t.type = 'side_cost' OR (t.type = 'income' AND t.category_id = 'inc_side'))")
 	}
 	if scope := strings.TrimSpace(q.Get("scope")); scope == "personal" || scope == "shared" {
 		where = append(where, "t.scope = ?")
@@ -270,8 +273,8 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	if req.Type != "expense" && req.Type != "income" {
-		writeError(w, http.StatusBadRequest, "账单类型必须为 expense 或 income")
+	if req.Type != "expense" && req.Type != "income" && req.Type != "side_cost" {
+		writeError(w, http.StatusBadRequest, "账单类型必须为 expense、income 或 side_cost")
 		return
 	}
 	if req.AmountCents <= 0 || req.AmountCents > MaxAmountCents {
@@ -283,7 +286,9 @@ func (s *Server) HandleCreateTransaction(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, errMsg)
 		return
 	}
-	if req.Scope != "personal" && req.Scope != "shared" {
+	if req.Type == "side_cost" {
+		req.Scope = "personal"
+	} else if req.Scope != "personal" && req.Scope != "shared" {
 		req.Scope = "personal"
 	}
 	if !validateDateStr(req.OccurredOn) {
@@ -371,7 +376,7 @@ func (s *Server) HandleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "请求格式不正确")
 		return
 	}
-	if req.Type != "expense" && req.Type != "income" {
+	if req.Type != "expense" && req.Type != "income" && req.Type != "side_cost" {
 		writeError(w, http.StatusBadRequest, "账单类型无效")
 		return
 	}
@@ -384,7 +389,9 @@ func (s *Server) HandleUpdateTransaction(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, errMsg)
 		return
 	}
-	if req.Scope != "personal" && req.Scope != "shared" {
+	if req.Type == "side_cost" {
+		req.Scope = "personal"
+	} else if req.Scope != "personal" && req.Scope != "shared" {
 		req.Scope = "personal"
 	}
 	if !validateDateStr(req.OccurredOn) {

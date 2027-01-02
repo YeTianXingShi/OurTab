@@ -43,9 +43,15 @@ func (s *Server) computeUserBudgetSummary(u *models.User, ref time.Time) (*model
 
 	var totalIncome int64
 	if err := s.Store.DB.QueryRow(`
-		SELECT COALESCE(SUM(amount_cents), 0)
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN type = 'income' THEN amount_cents
+				WHEN type = 'side_cost' THEN -amount_cents
+				ELSE 0
+			END
+		), 0)
 		FROM transactions
-		WHERE user_id = ? AND type = 'income' AND occurred_on >= ? AND occurred_on <= ?
+		WHERE user_id = ? AND type IN ('income', 'side_cost') AND occurred_on >= ? AND occurred_on <= ?
 	`, u.ID, startStr, endStr).Scan(&totalIncome); err != nil {
 		return nil, err
 	}

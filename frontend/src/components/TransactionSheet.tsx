@@ -31,6 +31,7 @@ export function TransactionSheet() {
   const [amountExpr, setAmountExpr] = useState('')
   const [amountError, setAmountError] = useState(false)
   const [categoryId, setCategoryId] = useState('')
+  const [sideCostCatId, setSideCostCatId] = useState('')
   const [scope, setScope] = useState<TxScope>('personal')
   const [occurredOn, setOccurredOn] = useState(todayISO())
   const [note, setNote] = useState('')
@@ -49,10 +50,19 @@ export function TransactionSheet() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const noteInputRef = useRef<HTMLInputElement | null>(null)
 
+  const topTab: 'expense' | 'income' = txType === 'expense' ? 'expense' : 'income'
+
   const filteredCategories = useMemo(
-    () => categories.filter((c) => c.type === txType && !c.isArchived),
-    [categories, txType],
+    () => categories.filter((c) => c.type === topTab && !c.isArchived),
+    [categories, topTab],
   )
+
+  const sideCostCategories = useMemo(
+    () => categories.filter((c) => c.type === 'side_cost' && !c.isArchived),
+    [categories],
+  )
+
+  const isSideIncomeActive = topTab === 'income' && (txType === 'side_cost' || categoryId === 'inc_side')
 
   useEscapeKey(sheetOpen, closeSheet)
 
@@ -71,7 +81,10 @@ export function TransactionSheet() {
       setTxType(editingTx.type)
       setAmountExpr(centsToPlainYuan(editingTx.amountCents))
       setCategoryId(editingTx.categoryId)
-      setScope(editingTx.scope)
+      if (editingTx.type === 'side_cost') {
+        setSideCostCatId(editingTx.categoryId)
+      }
+      setScope(editingTx.type === 'side_cost' ? 'personal' : editingTx.scope)
       setOccurredOn(editingTx.occurredOn)
       setNote(editingTx.note || '')
       setAmortizeMonths(initAmortize)
@@ -83,6 +96,7 @@ export function TransactionSheet() {
     } else {
       setTxType('expense')
       setAmountExpr('')
+      setSideCostCatId('')
       setScope('personal')
       setOccurredOn(sheetDefaultDate || todayISO())
       setNote('')
@@ -97,11 +111,20 @@ export function TransactionSheet() {
 
   useEffect(() => {
     if (!sheetOpen) return
+    if (txType === 'side_cost') {
+      if (sideCostCategories.length === 0) return
+      if (!sideCostCategories.some((c) => c.id === categoryId)) {
+        const fallback = sideCostCategories.find((c) => c.id === sideCostCatId)?.id || sideCostCategories[0].id
+        setCategoryId(fallback)
+        setSideCostCatId(fallback)
+      }
+      return
+    }
     if (filteredCategories.length === 0) return
     if (!filteredCategories.some((c) => c.id === categoryId)) {
       setCategoryId(filteredCategories[0].id)
     }
-  }, [sheetOpen, filteredCategories, categoryId])
+  }, [sheetOpen, txType, filteredCategories, sideCostCategories, categoryId, sideCostCatId])
 
   useEffect(() => {
     if (txType !== 'expense') {
@@ -110,6 +133,9 @@ export function TransactionSheet() {
       setAmortizeEditing(false)
       setAmortizeReplacing(false)
       setAmortizeError(false)
+    }
+    if (txType === 'side_cost') {
+      setScope('personal')
     }
   }, [txType])
 
@@ -226,6 +252,7 @@ export function TransactionSheet() {
     try {
       let imagePath = existingImagePath
       const clientId = generateUUID()
+      const finalScope: TxScope = txType === 'side_cost' ? 'personal' : scope
 
       if (editingTx) {
         if (selectedBlob) {
@@ -236,7 +263,7 @@ export function TransactionSheet() {
           type: txType,
           amountCents: cents,
           categoryId,
-          scope,
+          scope: finalScope,
           occurredOn,
           note: note.trim(),
           imagePath,
@@ -256,7 +283,7 @@ export function TransactionSheet() {
             type: txType,
             amountCents: cents,
             categoryId,
-            scope,
+            scope: finalScope,
             occurredOn,
             note: note.trim(),
             amortizeMonths: finalAmortize,
@@ -279,7 +306,7 @@ export function TransactionSheet() {
           type: txType,
           amountCents: cents,
           categoryId,
-          scope,
+          scope: finalScope,
           occurredOn,
           note: note.trim(),
           imagePath,
@@ -290,7 +317,9 @@ export function TransactionSheet() {
             ? finalAmortize > 1
               ? `已记支出 · 分摊 ${finalAmortize} 期`
               : '已记支出'
-            : '已记收入',
+            : txType === 'side_cost'
+              ? '已记兼职成本'
+              : '已记收入',
         )
         bumpDataVersion()
         closeSheet()
@@ -302,7 +331,7 @@ export function TransactionSheet() {
             type: txType,
             amountCents: cents,
             categoryId,
-            scope,
+            scope: finalScope,
             occurredOn,
             note: note.trim(),
             amortizeMonths: finalAmortize,
@@ -497,7 +526,7 @@ export function TransactionSheet() {
                 <button
                   type="button"
                   id="sheet-type-expense"
-                  className={`segmented-btn ${txType === 'expense' ? 'active' : ''}`}
+                  className={`segmented-btn ${topTab === 'expense' ? 'active' : ''}`}
                   onClick={() => setTxType('expense')}
                 >
                   支出
@@ -505,31 +534,35 @@ export function TransactionSheet() {
                 <button
                   type="button"
                   id="sheet-type-income"
-                  className={`segmented-btn ${txType === 'income' ? 'active' : ''}`}
-                  onClick={() => setTxType('income')}
+                  className={`segmented-btn ${topTab === 'income' ? 'active' : ''}`}
+                  onClick={() => {
+                    if (txType === 'expense') setTxType('income')
+                  }}
                 >
                   收入
                 </button>
               </div>
 
-              <div className="segmented">
-                <button
-                  type="button"
-                  id="tx-scope-personal"
-                  className={`segmented-btn ${scope === 'personal' ? 'active' : ''}`}
-                  onClick={() => setScope('personal')}
-                >
-                  <User size={13} weight={scope === 'personal' ? 'fill' : 'regular'} aria-hidden="true" /> 个人
-                </button>
-                <button
-                  type="button"
-                  id="tx-scope-shared"
-                  className={`segmented-btn ${scope === 'shared' ? 'active' : ''}`}
-                  onClick={() => setScope('shared')}
-                >
-                  <Users size={13} weight={scope === 'shared' ? 'fill' : 'regular'} aria-hidden="true" /> 公共
-                </button>
-              </div>
+              {txType !== 'side_cost' && (
+                <div className="segmented">
+                  <button
+                    type="button"
+                    id="tx-scope-personal"
+                    className={`segmented-btn ${scope === 'personal' ? 'active' : ''}`}
+                    onClick={() => setScope('personal')}
+                  >
+                    <User size={13} weight={scope === 'personal' ? 'fill' : 'regular'} aria-hidden="true" /> 个人
+                  </button>
+                  <button
+                    type="button"
+                    id="tx-scope-shared"
+                    className={`segmented-btn ${scope === 'shared' ? 'active' : ''}`}
+                    onClick={() => setScope('shared')}
+                  >
+                    <Users size={13} weight={scope === 'shared' ? 'fill' : 'regular'} aria-hidden="true" /> 公共
+                  </button>
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
@@ -552,40 +585,122 @@ export function TransactionSheet() {
             </div>
           </div>
 
-          {/* Scrollable Category Grid + Amortization + Optional Photo */}
+          {/* Scrollable Category Grid + Side Cost Sub-Panel + Amortization + Optional Photo */}
           <div className="tx-sheet-scroll">
             <div className="cat-grid">
-              {filteredCategories.map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  id={`cat-opt-${cat.id}`}
-                  className={`cat-tile ${categoryId === cat.id ? 'selected' : ''}`}
-                  aria-pressed={categoryId === cat.id}
-                  onClick={() => {
-                    setCategoryId(cat.id)
-                    if (!canAmortizeCategory(cat.id)) {
-                      setAmortizeMonths(1)
-                      setCustomAmortize(false)
-                    }
-                    if (noteFocused || amortizeEditing) restoreKeypad()
-                  }}
-                >
-                  <div
-                    className="cat-badge"
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 11,
-                      backgroundColor: `${cat.color}20`,
+              {filteredCategories.map((cat) => {
+                const isSelected =
+                  txType === 'side_cost' ? cat.id === 'inc_side' : categoryId === cat.id
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    id={`cat-opt-${cat.id}`}
+                    className={`cat-tile ${isSelected ? 'selected' : ''}`}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      if (txType === 'side_cost') {
+                        if (cat.id !== 'inc_side') {
+                          setTxType('income')
+                          setCategoryId(cat.id)
+                        }
+                      } else {
+                        setCategoryId(cat.id)
+                      }
+                      if (!canAmortizeCategory(cat.id)) {
+                        setAmortizeMonths(1)
+                        setCustomAmortize(false)
+                      }
+                      if (noteFocused || amortizeEditing) restoreKeypad()
                     }}
                   >
-                    <CategoryIcon name={cat.icon} size={18} color={cat.color} />
-                  </div>
-                  <span className="cat-tile-label">{cat.name}</span>
-                </button>
-              ))}
+                    <div
+                      className="cat-badge"
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: 11,
+                        backgroundColor: `${cat.color}20`,
+                      }}
+                    >
+                      <CategoryIcon name={cat.icon} size={18} color={cat.color} />
+                    </div>
+                    <span className="cat-tile-label">{cat.name}</span>
+                  </button>
+                )
+              })}
             </div>
+
+            {isSideIncomeActive && sideCostCategories.length > 0 && (
+              <div className="tx-side-cost-panel">
+                <div className="tx-side-cost-head">
+                  <span className="tx-amortize-label">兼职记账</span>
+                  <div className="segmented">
+                    <button
+                      type="button"
+                      id="tx-side-mode-income"
+                      className={`segmented-btn ${txType === 'income' ? 'active' : ''}`}
+                      onClick={() => {
+                        setTxType('income')
+                        setCategoryId('inc_side')
+                        if (noteFocused || amortizeEditing) restoreKeypad()
+                      }}
+                    >
+                      收款
+                    </button>
+                    <button
+                      type="button"
+                      id="tx-side-mode-cost"
+                      className={`segmented-btn ${txType === 'side_cost' ? 'active' : ''}`}
+                      onClick={() => {
+                        const targetCat =
+                          sideCostCategories.find((c) => c.id === sideCostCatId)?.id ||
+                          sideCostCategories[0].id
+                        setTxType('side_cost')
+                        setScope('personal')
+                        setCategoryId(targetCat)
+                        setSideCostCatId(targetCat)
+                        if (noteFocused || amortizeEditing) restoreKeypad()
+                      }}
+                    >
+                      记成本
+                    </button>
+                  </div>
+                </div>
+
+                {txType === 'side_cost' && (
+                  <div className="tx-side-cost-grid">
+                    {sideCostCategories.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        id={`cat-opt-${cat.id}`}
+                        className={`cat-tile ${categoryId === cat.id ? 'selected' : ''}`}
+                        aria-pressed={categoryId === cat.id}
+                        onClick={() => {
+                          setCategoryId(cat.id)
+                          setSideCostCatId(cat.id)
+                          if (noteFocused || amortizeEditing) restoreKeypad()
+                        }}
+                      >
+                        <div
+                          className="cat-badge"
+                          style={{
+                            width: 32,
+                            height: 32,
+                            borderRadius: 10,
+                            backgroundColor: `${cat.color}20`,
+                          }}
+                        >
+                          <CategoryIcon name={cat.icon} size={17} color={cat.color} />
+                        </div>
+                        <span className="cat-tile-label">{cat.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {showAmortize && (
               <div className="tx-amortize-bar">
@@ -727,7 +842,7 @@ export function TransactionSheet() {
                 role="button"
                 tabIndex={0}
                 aria-label="金额输入显示区"
-                className={`tx-amount-display ${txType === 'income' ? 'is-income' : ''} ${!noteFocused && !isAmortizeKeypadActive ? 'is-active' : ''}`}
+                className={`tx-amount-display ${txType === 'income' ? 'is-income' : txType === 'side_cost' ? 'is-side-cost' : ''} ${!noteFocused && !isAmortizeKeypadActive ? 'is-active' : ''}`}
                 onClick={restoreKeypad}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') restoreKeypad()

@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS categories (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
-	type TEXT NOT NULL CHECK(type IN ('expense', 'income')),
+	type TEXT NOT NULL CHECK(type IN ('expense', 'income', 'side_cost')),
 	icon TEXT NOT NULL DEFAULT 'tag',
 	color TEXT NOT NULL DEFAULT '#D97757',
 	sort_order INTEGER NOT NULL DEFAULT 0,
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS transactions (
 	id TEXT PRIMARY KEY,
 	client_id TEXT UNIQUE,
 	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	type TEXT NOT NULL CHECK(type IN ('expense', 'income')),
+	type TEXT NOT NULL CHECK(type IN ('expense', 'income', 'side_cost')),
 	amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
 	category_id TEXT NOT NULL REFERENCES categories(id),
 	scope TEXT NOT NULL DEFAULT 'personal' CHECK(scope IN ('personal', 'shared')),
@@ -147,6 +147,11 @@ var defaultCategories = []seedCategory{
 	{ID: "inc_fund", Name: "基金收入", Type: "income", Icon: "trending-up", Color: "#4A89B8", SortOrder: 2, IsSystem: 1},
 	{ID: "inc_side", Name: "兼职收入", Type: "income", Icon: "sparkles", Color: "#C8943E", SortOrder: 3, IsSystem: 1},
 
+	// Fixed 3 side-business cost categories (system locked, excluded from living budget & living expense)
+	{ID: "sc_procurement", Name: "采购成本", Type: "side_cost", Icon: "package", Color: "#C77D1F", SortOrder: 1, IsSystem: 1},
+	{ID: "sc_server", Name: "服务器运维", Type: "side_cost", Icon: "hard-drives", Color: "#6E64B8", SortOrder: 2, IsSystem: 1},
+	{ID: "sc_other", Name: "其他成本", Type: "side_cost", Icon: "receipt", Color: "#8B82A3", SortOrder: 3, IsSystem: 1},
+
 	// Fixed 16 preset expense categories (system locked for unified icons & labels)
 	{ID: "exp_food", Name: "餐饮", Type: "expense", Icon: "utensils", Color: "#D97757", SortOrder: 1, IsSystem: 1},
 	{ID: "exp_drinks", Name: "饮品零食", Type: "expense", Icon: "coffee", Color: "#C88A4B", SortOrder: 2, IsSystem: 1},
@@ -231,6 +236,9 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("transactions", "amortize_months", `ALTER TABLE transactions ADD COLUMN amortize_months INTEGER NOT NULL DEFAULT 1`); err != nil {
 		return err
 	}
+	if err := s.ensureSideCostConstraints(); err != nil {
+		return err
+	}
 	if _, err := s.DB.Exec(`CREATE INDEX IF NOT EXISTS idx_tx_amortize ON transactions(user_id, occurred_on) WHERE amortize_months > 1`); err != nil {
 		return fmt.Errorf("create idx_tx_amortize: %w", err)
 	}
@@ -249,7 +257,7 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("backfill uploads ownership: %w", err)
 	}
 
-	// Upsert all preset system categories (16 expense + 3 income) so both new and existing
+	// Upsert all preset system categories (16 expense + 3 income + 3 side_cost) so both new and existing
 	// deployments stay aligned on unified names, icons, colors, ordering, and system lock.
 	for _, c := range defaultCategories {
 		_, err := s.DB.Exec(
@@ -274,6 +282,112 @@ func (s *Store) migrate() error {
 		return err
 	}
 
+	return nil
+}
+
+// ensureSideCostConstraints upgrades legacy SQLite categories/transactions tables whose CHECK
+// constraint only allowed ('expense', 'income') so they also accept 'side_cost'.
+func (s *Store) ensureSideCostConstraints() error {
+	var catSQL, txSQL string
+	if err := s.DB.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'categories'`).Scan(&catSQL); err != nil {
+		return fmt.Errorf("inspect categories schema: %w", err)
+	}
+	if err := s.DB.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'transactions'`).Scan(&txSQL); err != nil {
+		return fmt.Errorf("inspect transactions schema: %w", err)
+	}
+	needCat := !strings.Contains(catSQL, "'side_cost'")
+	needTx := !strings.Contains(txSQL, "'side_cost'")
+	if !needCat && !needTx {
+		return nil
+	}
+
+	if _, err := s.DB.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return fmt.Errorf("disable foreign_keys for side_cost migration: %w", err)
+	}
+	defer func() {
+		_, _ = s.DB.Exec(`PRAGMA foreign_keys = ON`)
+	}()
+
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return fmt.Errorf("begin side_cost migration: %w", err)
+	}
+	defer tx.Rollback()
+
+	if needCat {
+		if _, err := tx.Exec(`
+			CREATE TABLE categories_new (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				type TEXT NOT NULL CHECK(type IN ('expense', 'income', 'side_cost')),
+				icon TEXT NOT NULL DEFAULT 'tag',
+				color TEXT NOT NULL DEFAULT '#D97757',
+				sort_order INTEGER NOT NULL DEFAULT 0,
+				is_system INTEGER NOT NULL DEFAULT 0,
+				is_archived INTEGER NOT NULL DEFAULT 0
+			);
+			INSERT INTO categories_new (id, name, type, icon, color, sort_order, is_system, is_archived)
+			SELECT id, name, type, icon, color, sort_order, is_system, is_archived FROM categories;
+			DROP TABLE categories;
+			ALTER TABLE categories_new RENAME TO categories;
+		`); err != nil {
+			return fmt.Errorf("rebuild categories table for side_cost: %w", err)
+		}
+	}
+
+	if needTx {
+		if _, err := tx.Exec(`
+			CREATE TABLE transactions_new (
+				id TEXT PRIMARY KEY,
+				client_id TEXT UNIQUE,
+				user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				type TEXT NOT NULL CHECK(type IN ('expense', 'income', 'side_cost')),
+				amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+				category_id TEXT NOT NULL REFERENCES categories(id),
+				scope TEXT NOT NULL DEFAULT 'personal' CHECK(scope IN ('personal', 'shared')),
+				occurred_on TEXT NOT NULL,
+				note TEXT NOT NULL DEFAULT '',
+				image_path TEXT NOT NULL DEFAULT '',
+				recurring_rule_id TEXT REFERENCES recurring_rules(id) ON DELETE SET NULL,
+				amortize_months INTEGER NOT NULL DEFAULT 1,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			);
+			INSERT INTO transactions_new (
+				id, client_id, user_id, type, amount_cents, category_id, scope,
+				occurred_on, note, image_path, recurring_rule_id, amortize_months, created_at, updated_at
+			)
+			SELECT id, client_id, user_id, type, amount_cents, category_id, scope,
+			       occurred_on, note, image_path, recurring_rule_id, COALESCE(amortize_months, 1), created_at, updated_at
+			FROM transactions;
+			DROP TABLE transactions;
+			ALTER TABLE transactions_new RENAME TO transactions;
+			CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, occurred_on DESC);
+			CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(occurred_on DESC);
+			CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+			CREATE INDEX IF NOT EXISTS idx_tx_image_path ON transactions(image_path) WHERE image_path != '';
+			CREATE INDEX IF NOT EXISTS idx_tx_recurring_rule ON transactions(recurring_rule_id) WHERE recurring_rule_id IS NOT NULL;
+			CREATE INDEX IF NOT EXISTS idx_tx_budget_lookup ON transactions(user_id, type, category_id, occurred_on);
+			CREATE INDEX IF NOT EXISTS idx_tx_amortize ON transactions(user_id, occurred_on) WHERE amortize_months > 1;
+		`); err != nil {
+			return fmt.Errorf("rebuild transactions table for side_cost: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit side_cost migration: %w", err)
+	}
+	if _, err := s.DB.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		return fmt.Errorf("re-enable foreign_keys after side_cost migration: %w", err)
+	}
+	rows, err := s.DB.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check after side_cost migration: %w", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return fmt.Errorf("foreign key violation detected after side_cost migration")
+	}
 	return nil
 }
 

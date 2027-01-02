@@ -2864,6 +2864,137 @@ a:focus-visible {
   color: var(--text);
 }
 
+/* ---------- Side Business Cost & P&L ---------- */
+.pill-side-cost {
+  background: var(--warning-soft);
+  color: var(--warning);
+  white-space: nowrap;
+}
+
+.pill-loss {
+  background: var(--danger-soft);
+  color: var(--danger);
+  white-space: nowrap;
+}
+
+.tx-amount.side_cost {
+  color: var(--warning);
+}
+
+.tx-amount-display.is-side-cost .tx-amount-main,
+.tx-amount-display.is-side-cost .tx-amount-currency {
+  color: var(--warning);
+}
+
+.tx-amount-display.is-side-cost .tx-amount-caret {
+  background: var(--warning);
+}
+
+.calendar-side-cost {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--warning);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tx-side-cost-panel {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tx-side-cost-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tx-side-cost-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.side-biz-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.side-biz-box {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.side-biz-box-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.side-biz-net {
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.side-biz-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.side-biz-cost-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.side-biz-cost-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.side-biz-cost-pill strong {
+  color: var(--text);
+  font-weight: 700;
+}
+
+@media (max-width: 480px) {
+  .side-biz-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ---------- Reduced Motion Accessibility ---------- */
 @media (prefers-reduced-motion: reduce) {
   html {

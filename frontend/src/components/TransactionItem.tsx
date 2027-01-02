@@ -42,9 +42,13 @@ export function TransactionItem({ tx, showOwner = false }: Props) {
       <div className="tx-main">
         <div className="tx-title-line">
           <span className="tx-cat-name">{tx.categoryName || '未分类'}</span>
-          <span className={`pill ${tx.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
-            {tx.scope === 'shared' ? '公共' : '个人'}
-          </span>
+          {tx.type === 'side_cost' ? (
+            <span className="pill pill-side-cost">兼职成本</span>
+          ) : (
+            <span className={`pill ${tx.scope === 'shared' ? 'pill-shared' : 'pill-personal'}`}>
+              {tx.scope === 'shared' ? '公共' : '个人'}
+            </span>
+          )}
           {tx.type === 'expense' && (tx.amortizeMonths || 1) > 1 && (
             <span className="pill pill-amortize num">
               {tx.amortizeMonths}期 · {formatMoney(Math.floor(tx.amountCents / (tx.amortizeMonths || 1)))}/月

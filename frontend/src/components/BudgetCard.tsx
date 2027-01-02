@@ -96,7 +96,10 @@ export function BudgetCard({
         </div>
         <div>
           <div className="budget-stat-label">本周期收入</div>
-          <div className="budget-stat-val num" style={{ color: 'var(--income)' }}>
+          <div
+            className="budget-stat-val num"
+            style={{ color: summary.totalIncomeCents < 0 ? 'var(--danger)' : 'var(--income)' }}
+          >
             {formatMoney(summary.totalIncomeCents)}
           </div>
         </div>

@@ -87,9 +87,10 @@ export function CalendarPage() {
       (acc, d) => {
         acc.expense += d.expenseCents
         acc.income += d.incomeCents
+        acc.sideCost += d.sideCostCents || 0
         return acc
       },
-      { expense: 0, income: 0 },
+      { expense: 0, income: 0, sideCost: 0 },
     )
   }, [days])
 
@@ -172,9 +173,12 @@ export function CalendarPage() {
               </button>
             )}
           </div>
-          <div className="num" style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', gap: 12 }}>
+          <div className="num" style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             <span>支 {formatMoney(monthTotals.expense)}</span>
             <span style={{ color: 'var(--income)' }}>收 {formatMoney(monthTotals.income)}</span>
+            {monthTotals.sideCost > 0 && (
+              <span style={{ color: 'var(--warning)' }}>本 {formatMoney(monthTotals.sideCost)}</span>
+            )}
           </div>
         </div>
 
@@ -193,6 +197,7 @@ export function CalendarPage() {
             const ariaParts = [dateStr]
             if (info?.expenseCents) ariaParts.push(`支出 ${formatMoney(info.expenseCents)}`)
             if (info?.incomeCents) ariaParts.push(`收入 ${formatMoney(info.incomeCents)}`)
+            if (info?.sideCostCents) ariaParts.push(`兼职成本 ${formatMoney(info.sideCostCents)}`)
             return (
               <button
                 key={dateStr}
@@ -209,6 +214,9 @@ export function CalendarPage() {
                 )}
                 {info && info.incomeCents > 0 && (
                   <span className="calendar-inc num">+{formatShortMoney(info.incomeCents)}</span>
+                )}
+                {info && (info.sideCostCents || 0) > 0 && (
+                  <span className="calendar-side-cost num">本{formatShortMoney(info.sideCostCents)}</span>
                 )}
               </button>
             )

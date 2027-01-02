@@ -12,7 +12,7 @@ type User struct {
 type Category struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
-	Type       string `json:"type"` // "expense" | "income"
+	Type       string `json:"type"` // "expense" | "income" | "side_cost"
 	Icon       string `json:"icon"`
 	Color      string `json:"color"`
 	SortOrder  int    `json:"sortOrder"`
@@ -26,7 +26,7 @@ type Transaction struct {
 	UserID          string  `json:"userId"`
 	UserName        string  `json:"userName,omitempty"`
 	UserAvatar      string  `json:"userAvatar,omitempty"`
-	Type            string  `json:"type"` // "expense" | "income"
+	Type            string  `json:"type"` // "expense" | "income" | "side_cost"
 	AmountCents     int64   `json:"amountCents"`
 	CategoryID      string  `json:"categoryId"`
 	CategoryName    string  `json:"categoryName,omitempty"`
@@ -53,10 +53,10 @@ type CategoryBudgetItem struct {
 }
 
 type AmortizedBudgetItem struct {
-	Transaction      Transaction `json:"transaction"`
-	PeriodIndex      int         `json:"periodIndex"`      // 1..AmortizeMonths
-	AmortizeMonths   int         `json:"amortizeMonths"`   // >= 2
-	PeriodAmountCents int64      `json:"periodAmountCents"`
+	Transaction       Transaction `json:"transaction"`
+	PeriodIndex       int         `json:"periodIndex"`      // 1..AmortizeMonths
+	AmortizeMonths    int         `json:"amortizeMonths"`   // >= 2
+	PeriodAmountCents int64       `json:"periodAmountCents"`
 }
 
 type BudgetSummary struct {
@@ -149,29 +149,47 @@ type CategoryBreakdown struct {
 }
 
 type TrendPoint struct {
-	Label        string `json:"label"` // "2026-12" or "12-01"
-	ExpenseCents int64  `json:"expenseCents"`
-	IncomeCents  int64  `json:"incomeCents"`
+	Label         string `json:"label"` // "2026-12" or "2026-12-01"
+	ExpenseCents  int64  `json:"expenseCents"`
+	IncomeCents   int64  `json:"incomeCents"`
+	SideCostCents int64  `json:"sideCostCents,omitempty"`
+}
+
+type SideBusinessPeriodSummary struct {
+	GrossIncomeCents int64               `json:"grossIncomeCents"`
+	TotalCostCents   int64               `json:"totalCostCents"`
+	NetProfitCents   int64               `json:"netProfitCents"`
+	IncomeCount      int                 `json:"incomeCount"`
+	CostCount        int                 `json:"costCount"`
+	CostBreakdown    []CategoryBreakdown `json:"costBreakdown"`
+}
+
+type SideBusinessSummary struct {
+	Period     SideBusinessPeriodSummary `json:"period"`
+	Cumulative SideBusinessPeriodSummary `json:"cumulative"`
+	HasAnyData bool                      `json:"hasAnyData"`
 }
 
 type StatsResponse struct {
-	Period           string              `json:"period"` // "month" | "year"
-	DateRef          string              `json:"dateRef"` // "2026-12" or "2026"
-	ViewScope        string              `json:"viewScope"`
-	StartDate        string              `json:"startDate"`
-	EndDate          string              `json:"endDate"`
-	TotalExpense     int64               `json:"totalExpense"`
-	TotalIncome      int64               `json:"totalIncome"`
-	NetSavings       int64               `json:"netSavings"`
-	SavingsRate      float64             `json:"savingsRate"`
-	ExpenseBreakdown []CategoryBreakdown `json:"expenseBreakdown"`
-	IncomeBreakdown  []CategoryBreakdown `json:"incomeBreakdown"`
-	Trends           []TrendPoint        `json:"trends"`
+	Period           string               `json:"period"`  // "month" | "year"
+	DateRef          string               `json:"dateRef"` // "2026-12" or "2026"
+	ViewScope        string               `json:"viewScope"`
+	StartDate        string               `json:"startDate"`
+	EndDate          string               `json:"endDate"`
+	TotalExpense     int64                `json:"totalExpense"`
+	TotalIncome      int64                `json:"totalIncome"`
+	NetSavings       int64                `json:"netSavings"`
+	SavingsRate      float64              `json:"savingsRate"`
+	ExpenseBreakdown []CategoryBreakdown  `json:"expenseBreakdown"`
+	IncomeBreakdown  []CategoryBreakdown  `json:"incomeBreakdown"`
+	SideBusiness     *SideBusinessSummary `json:"sideBusiness,omitempty"`
+	Trends           []TrendPoint         `json:"trends"`
 }
 
 type CalendarDaySummary struct {
-	Date         string `json:"date"` // YYYY-MM-DD
-	ExpenseCents int64  `json:"expenseCents"`
-	IncomeCents  int64  `json:"incomeCents"`
-	Count        int    `json:"count"`
+	Date          string `json:"date"` // YYYY-MM-DD
+	ExpenseCents  int64  `json:"expenseCents"`
+	IncomeCents   int64  `json:"incomeCents"`
+	SideCostCents int64  `json:"sideCostCents"`
+	Count         int    `json:"count"`
 }

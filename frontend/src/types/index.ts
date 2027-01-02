@@ -1,5 +1,7 @@
 export type ViewScope = 'mine' | 'partner' | 'both'
-export type TxType = 'expense' | 'income'
+export type TxType = 'expense' | 'income' | 'side_cost'
+export type RecurringTxType = 'expense' | 'income'
+export type TxFilterType = TxType | 'side_business'
 export type TxScope = 'personal' | 'shared'
 export type NavTab = 'home' | 'calendar' | 'stats' | 'budget' | 'settings'
 
@@ -123,7 +125,7 @@ export interface RecurringRule {
   id: string
   userId: string
   title: string
-  type: TxType
+  type: RecurringTxType
   amountCents: number
   categoryId: string
   categoryName?: string
@@ -167,6 +169,22 @@ export interface TrendPoint {
   label: string
   expenseCents: number
   incomeCents: number
+  sideCostCents?: number
+}
+
+export interface SideBusinessPeriodSummary {
+  grossIncomeCents: number
+  totalCostCents: number
+  netProfitCents: number
+  incomeCount: number
+  costCount: number
+  costBreakdown: CategoryBreakdown[]
+}
+
+export interface SideBusinessSummary {
+  period: SideBusinessPeriodSummary
+  cumulative: SideBusinessPeriodSummary
+  hasAnyData: boolean
 }
 
 export interface StatsResponse {
@@ -181,6 +199,7 @@ export interface StatsResponse {
   savingsRate: number
   expenseBreakdown: CategoryBreakdown[]
   incomeBreakdown: CategoryBreakdown[]
+  sideBusiness?: SideBusinessSummary
   trends: TrendPoint[]
 }
 
@@ -188,6 +207,7 @@ export interface CalendarDaySummary {
   date: string
   expenseCents: number
   incomeCents: number
+  sideCostCents: number
   count: number
 }
 

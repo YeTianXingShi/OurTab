@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowsClockwise, CaretLeft, CaretRight, WarningCircle } from '@phosphor-icons/react'
 import { api, isAbortError } from '../lib/api'
-import type { CategoryBreakdown, StatsResponse, Transaction, TxType } from '../types'
+import type { CategoryBreakdown, StatsResponse, Transaction } from '../types'
 import { useApp } from '../context/AppContext'
 import { currentMonthISO, formatDateHeading, formatMoney } from '../lib/format'
 import { CategoryIcon } from '../lib/icons'
@@ -31,8 +31,13 @@ export function StatsPage() {
   const [loadError, setLoadError] = useState('')
   const [selectedDonutId, setSelectedDonutId] = useState<string | null>(null)
 
-  // Category drilldown bottom sheet state
-  const [drillTarget, setDrillTarget] = useState<{ item: CategoryBreakdown; type: TxType } | null>(null)
+  // Category / Side-business drilldown bottom sheet state
+  const [drillTarget, setDrillTarget] = useState<{
+    title: string
+    subtitle: string
+    type: 'expense' | 'income' | 'side_business'
+    categoryId?: string
+  } | null>(null)
   const [drillTxs, setDrillTxs] = useState<Transaction[]>([])
   const [drillLoading, setDrillLoading] = useState(false)
 
@@ -84,7 +89,7 @@ export function StatsPage() {
         {
           view: viewScope,
           type: drillTarget.type,
-          categoryId: drillTarget.item.categoryId,
+          categoryId: drillTarget.categoryId,
           startDate,
           endDate,
           limit: 200,
@@ -129,10 +134,41 @@ export function StatsPage() {
       ? `${yearRef}年`
       : `${monthRef.split('-')[0]}年${Number(monthRef.split('-')[1])}月`
 
-  const openDrilldown = (item: CategoryBreakdown, type: TxType) => {
+  const openDrilldown = (item: CategoryBreakdown, type: 'expense' | 'income') => {
     setDrillTxs([])
-    setDrillTarget({ item, type })
+    if (type === 'income' && item.categoryId === 'inc_side') {
+      const sb = stats?.sideBusiness?.period
+      const sub = sb
+        ? `${periodTitle} · 收款 ${formatMoney(sb.grossIncomeCents)} · 成本 ${formatMoney(sb.totalCostCents)} · 净利 ${formatMoney(sb.netProfitCents, true)}`
+        : `${periodTitle} · 共 ${item.count} 笔 · ${formatMoney(item.amountCents, true)}`
+      setDrillTarget({
+        title: '兼职收支明细',
+        subtitle: sub,
+        type: 'side_business',
+      })
+      return
+    }
+    setDrillTarget({
+      title: `${item.categoryName}明细`,
+      subtitle: `${periodTitle} · 共 ${item.count} 笔 · ${formatMoney(item.amountCents)}`,
+      type,
+      categoryId: item.categoryId,
+    })
   }
+
+  const openSideBusinessDrilldown = () => {
+    const sb = stats?.sideBusiness?.period
+    setDrillTxs([])
+    setDrillTarget({
+      title: '兼职收支明细',
+      subtitle: sb
+        ? `${periodTitle} · 收款 ${formatMoney(sb.grossIncomeCents)} · 成本 ${formatMoney(sb.totalCostCents)} · 净利 ${formatMoney(sb.netProfitCents, true)}`
+        : periodTitle,
+      type: 'side_business',
+    })
+  }
+
+  const hasTrendSideCost = Boolean(stats?.trends.some((p) => (p.sideCostCents || 0) > 0))
 
   return (
     <>
@@ -209,7 +245,10 @@ export function StatsPage() {
             </div>
             <div className="kpi-card">
               <div className="kpi-label">总收入</div>
-              <div className="kpi-value num" style={{ color: 'var(--income)' }}>
+              <div
+                className="kpi-value num"
+                style={{ color: stats.totalIncome < 0 ? 'var(--danger)' : 'var(--income)' }}
+              >
                 {formatMoney(stats.totalIncome)}
               </div>
             </div>
@@ -243,6 +282,12 @@ export function StatsPage() {
                   <span style={{ width: 9, height: 9, borderRadius: 3, background: 'var(--income)', display: 'inline-block' }} />
                   收入
                 </span>
+                {hasTrendSideCost && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span style={{ width: 9, height: 9, borderRadius: 3, background: 'var(--warning)', display: 'inline-block' }} />
+                    成本
+                  </span>
+                )}
               </div>
             </div>
             <TrendChart points={stats.trends} period={period} />
@@ -319,55 +364,139 @@ export function StatsPage() {
               <div className="empty-state" style={{ padding: 24 }}>本周期暂无收入</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {stats.incomeBreakdown.map((item) => (
-                  <button
-                    key={item.categoryId}
-                    type="button"
-                    className="stats-cat-row"
-                    onClick={() => openDrilldown(item, 'income')}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 14, width: '100%' }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                        <CategoryIcon name={item.categoryIcon} size={17} color={item.categoryColor} />
-                        {item.categoryName}
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 400 }} className="num">
-                          {item.count}笔
+                {stats.incomeBreakdown.map((item) => {
+                  const isLoss = item.amountCents < 0
+                  const isSideNet = item.categoryId === 'inc_side'
+                  return (
+                    <button
+                      key={item.categoryId}
+                      type="button"
+                      className="stats-cat-row"
+                      onClick={() => openDrilldown(item, 'income')}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 14, width: '100%', gap: 8 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, minWidth: 0 }}>
+                          <CategoryIcon name={item.categoryIcon} size={17} color={item.categoryColor} />
+                          <span>{item.categoryName}</span>
+                          {isSideNet && (
+                            <span className={`pill ${isLoss ? 'pill-loss' : 'pill-personal'}`}>
+                              {isLoss ? '净亏损' : '净利'}
+                            </span>
+                          )}
+                          <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 400 }} className="num">
+                            {item.count}笔
+                          </span>
                         </span>
-                      </span>
-                      <span className="num" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 700, color: 'var(--income)' }}>
-                        +{formatMoney(item.amountCents)}
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
-                          {item.percent}%
+                        <span
+                          className="num"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontWeight: 700,
+                            color: isLoss ? 'var(--danger)' : 'var(--income)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {isLoss ? formatMoney(item.amountCents) : `+${formatMoney(item.amountCents)}`}
+                          {!isLoss && item.amountCents > 0 && (
+                            <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 500 }}>
+                              {item.percent}%
+                            </span>
+                          )}
+                          <CaretRight size={13} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
                         </span>
-                        <CaretRight size={13} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
-                      </span>
-                    </div>
-                    <div className="progress-track" style={{ height: 7, margin: 0, width: '100%' }}>
-                      <div
-                        className="progress-fill"
-                        style={{
-                          width: `${Math.min(100, item.percent)}%`,
-                          backgroundColor: item.categoryColor || 'var(--income)',
-                        }}
-                      />
-                    </div>
-                  </button>
-                ))}
+                      </div>
+                      {!isLoss && (
+                        <div className="progress-track" style={{ height: 7, margin: 0, width: '100%' }}>
+                          <div
+                            className="progress-fill"
+                            style={{
+                              width: `${Math.min(100, item.percent)}%`,
+                              backgroundColor: item.categoryColor || 'var(--income)',
+                            }}
+                          />
+                        </div>
+                      )}
+                    </button>
+                  )
+                })}
               </div>
             )}
           </section>
+
+          {/* Compact Side Business P&L Summary Card (Period + All-Time Cumulative) */}
+          {stats.sideBusiness?.hasAnyData && (
+            <section className="card" aria-label="兼职经营盈亏">
+              <div className="section-header" style={{ marginBottom: 12 }}>
+                <h2 className="section-title">兼职经营</h2>
+                <button
+                  type="button"
+                  id="stats-side-biz-detail-btn"
+                  className="btn btn-ghost btn-sm"
+                  style={{ color: 'var(--primary)', padding: '4px 8px' }}
+                  onClick={openSideBusinessDrilldown}
+                >
+                  {period === 'year' ? '当年明细' : '当月明细'}
+                  <CaretRight size={13} weight="bold" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="side-biz-grid">
+                <div className="side-biz-box">
+                  <div className="side-biz-box-title">{period === 'year' ? `${yearRef}年` : '本周期'}</div>
+                  <div
+                    className="side-biz-net num"
+                    style={{
+                      color: stats.sideBusiness.period.netProfitCents >= 0 ? 'var(--income)' : 'var(--danger)',
+                    }}
+                  >
+                    {formatMoney(stats.sideBusiness.period.netProfitCents, true)}
+                  </div>
+                  <div className="side-biz-meta num">
+                    <span>收款 {formatMoney(stats.sideBusiness.period.grossIncomeCents)}</span>
+                    <span>成本 {formatMoney(stats.sideBusiness.period.totalCostCents)}</span>
+                  </div>
+                </div>
+
+                <div className="side-biz-box">
+                  <div className="side-biz-box-title">历史累计</div>
+                  <div
+                    className="side-biz-net num"
+                    style={{
+                      color: stats.sideBusiness.cumulative.netProfitCents >= 0 ? 'var(--income)' : 'var(--danger)',
+                    }}
+                  >
+                    {formatMoney(stats.sideBusiness.cumulative.netProfitCents, true)}
+                  </div>
+                  <div className="side-biz-meta num">
+                    <span>收款 {formatMoney(stats.sideBusiness.cumulative.grossIncomeCents)}</span>
+                    <span>成本 {formatMoney(stats.sideBusiness.cumulative.totalCostCents)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {stats.sideBusiness.period.costBreakdown.length > 0 && (
+                <div className="side-biz-cost-pills" aria-label="本周期兼职成本构成">
+                  {stats.sideBusiness.period.costBreakdown.map((c) => (
+                    <span key={c.categoryId} className="side-biz-cost-pill num">
+                      <CategoryIcon name={c.categoryIcon} size={14} color={c.categoryColor} />
+                      <span>{c.categoryName}</span>
+                      <strong>{formatMoney(c.amountCents)}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       ) : null}
 
-      {/* Category Drilldown Bottom Sheet */}
+      {/* Category / Side-Business Drilldown Bottom Sheet */}
       <BottomPickerSheet
         open={Boolean(drillTarget)}
-        title={drillTarget ? `${drillTarget.item.categoryName}明细` : ''}
-        subtitle={
-          drillTarget
-            ? `${periodTitle} · 共 ${drillTarget.item.count} 笔 · ${formatMoney(drillTarget.item.amountCents)}`
-            : undefined
-        }
+        title={drillTarget?.title || ''}
+        subtitle={drillTarget?.subtitle}
         onClose={() => setDrillTarget(null)}
       >
         {drillLoading ? (

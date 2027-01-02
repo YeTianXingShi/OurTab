@@ -139,7 +139,7 @@ func TestCoupleCoreFlow(t *testing.T) {
 		t.Fatalf("expected 403 for 3rd user, got %d", rec.Code)
 	}
 
-	// 2. Preset categories are locked (16 expense + 3 income, mutations forbidden)
+	// 2. Preset categories are locked (16 expense + 3 income + 3 side_cost, mutations forbidden)
 	rec = doReq(t, env.handler, "GET", "/api/categories", nil, aliceCookies)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list categories failed: %d", rec.Code)
@@ -148,16 +148,19 @@ func TestCoupleCoreFlow(t *testing.T) {
 		Categories []models.Category `json:"categories"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &catResp)
-	var expCount, incCount int
+	var expCount, incCount, sideCostCount int
 	for _, c := range catResp.Categories {
-		if c.Type == "expense" {
+		switch c.Type {
+		case "expense":
 			expCount++
-		} else if c.Type == "income" {
+		case "income":
 			incCount++
+		case "side_cost":
+			sideCostCount++
 		}
 	}
-	if expCount != 16 || incCount != 3 {
-		t.Fatalf("expected 16 expense + 3 income preset categories, got %d + %d", expCount, incCount)
+	if expCount != 16 || incCount != 3 || sideCostCount != 3 {
+		t.Fatalf("expected 16 expense + 3 income + 3 side_cost preset categories, got %d + %d + %d", expCount, incCount, sideCostCount)
 	}
 	if r := doReq(t, env.handler, "POST", "/api/categories", map[string]any{"name": "自定义", "type": "expense"}, aliceCookies); r.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 creating category, got %d", r.Code)
@@ -167,7 +170,8 @@ func TestCoupleCoreFlow(t *testing.T) {
 	}
 
 	// 3. Transaction creation + offline clientId idempotency
-	today := time.Now().In(config.DefaultLocation()).Format("2006-01-02")
+	nowLocal := time.Now().In(config.DefaultLocation())
+	today := nowLocal.Format("2006-01-02")
 	txPayload := map[string]any{
 		"clientId":    "offline-tx-001",
 		"type":        "expense",
@@ -199,7 +203,41 @@ func TestCoupleCoreFlow(t *testing.T) {
 		t.Fatalf("expected 403 when partner deletes tx, got %d", r.Code)
 	}
 
-	// 5. Combined stats must never expose per-user comparison fields
+	// 5. Side-business cost: forced personal scope, isolated from living budget & expense,
+	//    net profit folded into stats/budget income, and cumulative P&L tracked across months.
+	scRec := doReq(t, env.handler, "POST", "/api/transactions", map[string]any{
+		"type": "side_cost", "amountCents": 50000, "categoryId": "sc_procurement",
+		"scope": "shared", "occurredOn": today, "note": "上游 token 采购",
+	}, aliceCookies)
+	if scRec.Code != http.StatusCreated {
+		t.Fatalf("create side_cost failed: %d %s", scRec.Code, scRec.Body.String())
+	}
+	var scResp struct {
+		Transaction models.Transaction `json:"transaction"`
+	}
+	_ = json.Unmarshal(scRec.Body.Bytes(), &scResp)
+	if scResp.Transaction.Scope != "personal" {
+		t.Fatalf("side_cost must be forced to personal scope, got %q", scResp.Transaction.Scope)
+	}
+	// Current-month side income ¥200 (period net -¥300) + prior-month side income ¥1000 (cumulative net +¥700)
+	prevMonthDate := time.Date(nowLocal.Year(), nowLocal.Month()-1, 15, 0, 0, 0, 0, config.DefaultLocation()).Format("2006-01-02")
+	for _, p := range []map[string]any{
+		{"type": "income", "amountCents": 20000, "categoryId": "inc_side", "scope": "personal", "occurredOn": today, "note": "本月售出"},
+		{"type": "income", "amountCents": 100000, "categoryId": "inc_side", "scope": "personal", "occurredOn": prevMonthDate, "note": "上月售出"},
+	} {
+		if r := doReq(t, env.handler, "POST", "/api/transactions", p, aliceCookies); r.Code != http.StatusCreated {
+			t.Fatalf("create side income failed: %d %s", r.Code, r.Body.String())
+		}
+	}
+
+	budgetRec := doReq(t, env.handler, "GET", "/api/budgets/summary?view=mine", nil, aliceCookies)
+	var bSum models.BudgetSummary
+	_ = json.Unmarshal(budgetRec.Body.Bytes(), &bSum)
+	if bSum.TotalSpentCents != 12800 || bSum.TotalIncomeCents != -30000 {
+		t.Fatalf("expected living spent=12800 & net income=-30000, got spent=%d income=%d", bSum.TotalSpentCents, bSum.TotalIncomeCents)
+	}
+
+	// 6. Combined stats: net side profit, cumulative P&L, and never expose per-user comparison fields
 	statsRec := doReq(t, env.handler, "GET", "/api/stats?view=both&period=month&date="+today[:7], nil, aliceCookies)
 	if statsRec.Code != http.StatusOK {
 		t.Fatalf("get stats failed: %d %s", statsRec.Code, statsRec.Body.String())
@@ -207,6 +245,32 @@ func TestCoupleCoreFlow(t *testing.T) {
 	bodyLower := strings.ToLower(statsRec.Body.String())
 	if strings.Contains(bodyLower, "partnercomparison") || strings.Contains(bodyLower, "byuser") {
 		t.Fatalf("stats response leaked comparison fields: %s", statsRec.Body.String())
+	}
+	var st models.StatsResponse
+	_ = json.Unmarshal(statsRec.Body.Bytes(), &st)
+	if st.TotalExpense != 12800 || st.TotalIncome != -30000 || st.NetSavings != -42800 {
+		t.Fatalf("unexpected stats totals: exp=%d inc=%d net=%d", st.TotalExpense, st.TotalIncome, st.NetSavings)
+	}
+	if st.SideBusiness == nil || !st.SideBusiness.HasAnyData || st.SideBusiness.Period.NetProfitCents != -30000 || st.SideBusiness.Cumulative.NetProfitCents != 70000 {
+		t.Fatalf("unexpected sideBusiness summary: %+v", st.SideBusiness)
+	}
+
+	// Calendar separates sideCostCents from living expenseCents; side_business filter returns both
+	calRec := doReq(t, env.handler, "GET", "/api/calendar?view=mine&month="+today[:7], nil, aliceCookies)
+	var calResp struct {
+		Days []models.CalendarDaySummary `json:"days"`
+	}
+	_ = json.Unmarshal(calRec.Body.Bytes(), &calResp)
+	if len(calResp.Days) != 1 || calResp.Days[0].ExpenseCents != 12800 || calResp.Days[0].IncomeCents != 20000 || calResp.Days[0].SideCostCents != 50000 {
+		t.Fatalf("unexpected calendar summary: %+v", calResp.Days)
+	}
+	sbListRec := doReq(t, env.handler, "GET", "/api/transactions?view=mine&type=side_business&startDate="+today[:7]+"-01&endDate="+today[:7]+"-31", nil, aliceCookies)
+	var sbList struct {
+		Transactions []models.Transaction `json:"transactions"`
+	}
+	_ = json.Unmarshal(sbListRec.Body.Bytes(), &sbList)
+	if len(sbList.Transactions) != 2 {
+		t.Fatalf("expected 2 side_business transactions in current month, got %d", len(sbList.Transactions))
 	}
 }
 
